@@ -58,9 +58,19 @@ enum Done {
     Music(String, Option<Arc<Sound>>),
 }
 
+#[cfg(not(target_os = "emscripten"))]
 fn decode_worker(jobs: Receiver<Job>, done: Sender<Done>) {
     for job in jobs {
-        let result = match job {
+        if done.send(run_job(job)).is_err() {
+            break;
+        }
+    }
+}
+
+/// Decodes one job.
+fn run_job(job: Job) -> Done {
+    {
+        match job {
             Job::Sound { key, ty, data } => {
                 let decoded = match ty.as_str() {
                     "bik" => hp3_audio::bink::decode(&data).ok().map(Sound::from),
@@ -82,9 +92,6 @@ fn decode_worker(jobs: Receiver<Job>, done: Sender<Done>) {
                 });
                 Done::Music(song, track)
             }
-        };
-        if done.send(result).is_err() {
-            break;
         }
     }
 }
@@ -100,6 +107,9 @@ pub struct AudioSystem {
     decoding_songs: std::collections::HashSet<String>,
     jobs: Sender<Job>,
     done: Receiver<Done>,
+    /// The browser has no decoder thread: the jobs wait here and one is decoded per frame (`collect_decoded`).
+    #[cfg(target_os = "emscripten")]
+    local: (Receiver<Job>, Sender<Done>),
     /// Requests that wait for a decode; they are played as soon as it is done.
     waiting: Vec<(std::time::Instant, Event)>,
     music_dir: PathBuf,
@@ -152,9 +162,12 @@ impl AudioSystem {
         let music_dir = ["Music", "music"].iter().map(|d| root.join(d)).find(|p| p.is_dir()).unwrap_or_else(|| root.join("Music"));
         let (jobs, job_rx) = std::sync::mpsc::channel();
         let (done_tx, done) = std::sync::mpsc::channel();
+        #[cfg(not(target_os = "emscripten"))]
         std::thread::Builder::new().name("hp3-audio-decode".into()).spawn(move || decode_worker(job_rx, done_tx)).ok()?;
         Some(AudioSystem { mixer, _stream: stream, cache: HashMap::new(), decoding: Default::default(), songs: HashMap::new(),
             decoding_songs: Default::default(), jobs, done, waiting: Vec::new(), music_dir, ambient: HashMap::new(),
+            #[cfg(target_os = "emscripten")]
+            local: (job_rx, done_tx),
             frame: 0,
             ambient_setting: setting("AmbientVolume", 1.0),
             sound_setting: setting("SoundVolume", 1.0),
@@ -264,6 +277,10 @@ impl AudioSystem {
 
     /// Takes in what the decoder thread has finished.
     fn collect_decoded(&mut self) {
+        #[cfg(target_os = "emscripten")]
+        if let Ok(job) = self.local.0.try_recv() {
+            let _ = self.local.1.send(run_job(job));
+        }
         while let Ok(d) = self.done.try_recv() {
             match d {
                 Done::Sound(key, s) => {

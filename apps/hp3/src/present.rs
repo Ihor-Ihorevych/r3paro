@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+#[cfg(not(target_os = "emscripten"))]
 use std::thread::JoinHandle;
 
 /// Off-screen images in flight: one being shown, one being drawn.
@@ -48,10 +49,15 @@ pub struct Presenter {
     size: (u32, u32),
     free: Receiver<usize>,
     free_tx: Sender<usize>,
+    #[cfg(not(target_os = "emscripten"))]
     tx: Sender<Msg>,
     /// Set by the thread when the surface could not be set up (its window is not there): the game makes a new one.
     broken: Arc<AtomicBool>,
+    #[cfg(not(target_os = "emscripten"))]
     thread: Option<JoinHandle<()>>,
+    /// The browser has no threads (and wgpu's objects are not `Send` there): the frames are presented in `show`.
+    #[cfg(target_os = "emscripten")]
+    inline: std::cell::RefCell<Presenting>,
 }
 
 fn make_images(device: &wgpu::Device, format: wgpu::TextureFormat, width: u32, height: u32) -> Vec<wgpu::Texture> {
@@ -79,12 +85,14 @@ impl Presenter {
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
+        surface_format: wgpu::TextureFormat,
         width: u32,
         height: u32,
     ) -> Option<Presenter> {
-        // A surface that cannot be copied into (OpenGL's) gets frames drawn into it instead.
-        let can_copy = caps.usages.contains(wgpu::TextureUsages::COPY_DST);
+        // A surface that cannot be copied into (OpenGL's) gets frames drawn into it instead, as does one whose format is not the frames'.
+        let can_copy = caps.usages.contains(wgpu::TextureUsages::COPY_DST) && format == surface_format;
         let alpha_mode = caps.alpha_modes[0];
+        #[cfg(not(target_os = "emscripten"))]
         let (tx, rx) = mpsc::channel();
         let (free_tx, free) = mpsc::channel();
         for i in 0..RING {
@@ -93,15 +101,26 @@ impl Presenter {
         let back = free_tx.clone();
         let broken = Arc::new(AtomicBool::new(false));
         let thread_broken = broken.clone();
-        let (thread_device, thread_queue) = (device.clone(), queue);
+        let state = Presenting::new(surface, alpha_mode, can_copy, device.clone(), queue, format, surface_format, back, thread_broken);
+        #[cfg(not(target_os = "emscripten"))]
         let thread = std::thread::Builder::new()
             .name("hp3-present".into())
-            .spawn(move || present_loop(surface, alpha_mode, can_copy, thread_device, thread_queue, format, rx, back, thread_broken))
+            .spawn(move || {
+                let mut state = state;
+                for message in rx {
+                    if !state.handle(message) {
+                        break;
+                    }
+                }
+            })
             .ok()?;
         let (width, height) = (width.max(1), height.max(1));
         let images = make_images(&device, format, width, height);
         let views = images.iter().map(|t| t.create_view(&Default::default())).collect();
+        #[cfg(not(target_os = "emscripten"))]
         let presenter = Presenter { device, format, images, views, size: (width, height), free, free_tx, tx, broken, thread: Some(thread) };
+        #[cfg(target_os = "emscripten")]
+        let presenter = Presenter { device, format, images, views, size: (width, height), free, free_tx, broken, inline: std::cell::RefCell::new(state) };
         presenter.reconfigure(width, height);
         Some(presenter)
     }
@@ -109,7 +128,18 @@ impl Presenter {
     /// Presents to a surface made for the window anew, as after the app was in the background: the old one belongs to a
     /// native window that is gone.
     pub fn replace_surface(&self, surface: wgpu::Surface<'static>) {
-        let _ = self.tx.send(Msg::Surface(surface));
+        self.send(Msg::Surface(surface));
+    }
+
+    /// Hands a message to the presenting thread; in the browser it is handled right here. False if it could not be delivered.
+    fn send(&self, message: Msg) -> bool {
+        #[cfg(not(target_os = "emscripten"))]
+        return self.tx.send(message).is_ok();
+        #[cfg(target_os = "emscripten")]
+        {
+            self.inline.borrow_mut().handle(message);
+            true
+        }
     }
 
     /// True once if the surface could not be set up since the last call.
@@ -119,7 +149,7 @@ impl Presenter {
 
     /// Configures the surface for this size again (after a resize or the window coming back).
     pub fn reconfigure(&self, width: u32, height: u32) {
-        let _ = self.tx.send(Msg::Reconfigure { width: width.max(1), height: height.max(1) });
+        self.send(Msg::Reconfigure { width: width.max(1), height: height.max(1) });
     }
 
     /// New off-screen images for a new window size.
@@ -142,14 +172,14 @@ impl Presenter {
 
     /// Sets the picture adjustment of the display options: `[gamma exponent, brightness, contrast]`, `[1, 0, 1]` for none.
     pub fn set_look(&self, look: [f32; 3]) {
-        let _ = self.tx.send(Msg::Look(look));
+        self.send(Msg::Look(look));
     }
 
     /// Hands a drawn image over to be shown.
     pub fn show(&self, slot: usize) {
         let image = self.images[slot].clone();
         let (width, height) = self.size;
-        if self.tx.send(Msg::Frame { slot, image, width, height }).is_err() {
+        if !self.send(Msg::Frame { slot, image, width, height }) {
             let _ = self.free_tx.send(slot);
         }
     }
@@ -157,70 +187,109 @@ impl Presenter {
 
 impl Drop for Presenter {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Quit);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let _ = self.tx.send(Msg::Quit);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
         }
     }
 }
 
-fn present_loop(
-    mut surface: wgpu::Surface<'static>,
+/// The presenting side: the surface and what it needs to show the frames it is handed.
+struct Presenting {
+    surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
     can_copy: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// The frame images' format, and the surface's (differs when the surface has no sRGB format).
     format: wgpu::TextureFormat,
-    messages: Receiver<Msg>,
+    surface_format: wgpu::TextureFormat,
     free: Sender<usize>,
     broken: Arc<AtomicBool>,
-) {
+    configured: (u32, u32),
+    look: [f32; 3],
+    // Debug: `HP3_SHOT=file.png[@frame]` saves that frame (default the 300th) and quits, to look at what the game draws.
+    #[cfg(not(target_os = "android"))]
+    shot: Option<(String, Vec<u64>)>,
+    frames_seen: u64,
+    adjust: Option<Adjust>,
+}
+
+impl Presenting {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        surface: wgpu::Surface<'static>,
+        alpha_mode: wgpu::CompositeAlphaMode,
+        can_copy: bool,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        surface_format: wgpu::TextureFormat,
+        free: Sender<usize>,
+        broken: Arc<AtomicBool>,
+    ) -> Presenting {
+        Presenting {
+            surface,
+            alpha_mode,
+            can_copy,
+            device,
+            queue,
+            format,
+            surface_format,
+            free,
+            broken,
+            configured: (0, 0),
+            look: NEUTRAL,
+            #[cfg(not(target_os = "android"))]
+            shot: std::env::var("HP3_SHOT").ok().map(|s| match s.rsplit_once('@') {
+                Some((p, n)) if n.split(',').all(|f| f.parse::<u64>().is_ok()) => (p.to_string(), n.split(',').map(|f| f.parse().unwrap()).collect()),
+                _ => (s, vec![300]),
+            }),
+            frames_seen: 0,
+            adjust: None,
+        }
+    }
+
     // Configuring a surface can fail (its window may be gone or not there yet): that is reported, not a crash.
-    let configure = |surface: &wgpu::Surface<'static>, width: u32, height: u32| -> bool {
-        device.push_error_scope(wgpu::ErrorFilter::Validation);
-        surface.configure(
-            &device,
+    fn configure(&self, width: u32, height: u32) -> bool {
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.surface.configure(
+            &self.device,
             &wgpu::SurfaceConfiguration {
-                usage: if can_copy { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST } else { wgpu::TextureUsages::RENDER_ATTACHMENT },
-                format,
+                usage: if self.can_copy { wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST } else { wgpu::TextureUsages::RENDER_ATTACHMENT },
+                format: self.surface_format,
                 width,
                 height,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: 2,
-                alpha_mode,
+                alpha_mode: self.alpha_mode,
                 view_formats: vec![],
             },
         );
-        match pollster::block_on(device.pop_error_scope()) {
+        match pollster::block_on(self.device.pop_error_scope()) {
             Some(e) => {
                 eprintln!("present: surface: {e}");
-                broken.store(true, Ordering::Relaxed);
+                self.broken.store(true, Ordering::Relaxed);
                 false
             }
             None => true,
         }
-    };
-    let mut configured = (0, 0);
-    let mut look = NEUTRAL;
-    // Debug: `HP3_SHOT=file.png[@frame]` saves that frame (default the 300th) and quits, to look at what the game draws.
-    #[cfg(not(target_os = "android"))]
-    let shot: Option<(String, Vec<u64>)> = std::env::var("HP3_SHOT").ok().map(|s| match s.rsplit_once('@') {
-        Some((p, n)) if n.split(',').all(|f| f.parse::<u64>().is_ok()) => (p.to_string(), n.split(',').map(|f| f.parse().unwrap()).collect()),
-        _ => (s, vec![300]),
-    });
-    let mut frames_seen = 0u64;
-    let mut adjust: Option<Adjust> = None;
+    }
 
-    for message in messages {
+    /// Handles one message; false once told to quit.
+    fn handle(&mut self, message: Msg) -> bool {
         match message {
-            Msg::Quit => break,
-            Msg::Look(l) => look = l,
+            Msg::Quit => return false,
+            Msg::Look(l) => self.look = l,
             Msg::Surface(new) => {
-                surface = new;
-                configured = (0, 0);
+                self.surface = new;
+                self.configured = (0, 0);
             }
             Msg::Reconfigure { width, height } => {
-                configured = if configure(&surface, width, height) { (width, height) } else { (0, 0) };
+                self.configured = if self.configure(width, height) { (width, height) } else { (0, 0) };
             }
             Msg::Frame { slot, image, width, height } => {
                 #[cfg(not(target_os = "android"))]
@@ -228,28 +297,28 @@ fn present_loop(
                     if let Some(dir) = path.parent() {
                         let _ = std::fs::create_dir_all(dir);
                     }
-                    save_shot(&device, &queue, &image, format, width, height, &path.to_string_lossy(), &lines);
+                    save_shot(&self.device, &self.queue, &image, self.format, width, height, &path.to_string_lossy(), &lines);
                 }
                 #[cfg(not(target_os = "android"))]
-                if let Some((path, at)) = &shot
-                    && let Some(&due) = at.get(frames_seen as usize)
+                if let Some((path, at)) = &self.shot
+                    && let Some(&due) = at.get(self.frames_seen as usize)
                     && elapsed() >= due
                 {
                     let file = if at.len() > 1 { format!("{}-{due}.png", path.trim_end_matches(".png")) } else { path.clone() };
-                    save_shot(&device, &queue, &image, format, width, height, &file, &[]);
-                    frames_seen += 1;
-                    if frames_seen as usize == at.len() {
+                    save_shot(&self.device, &self.queue, &image, self.format, width, height, &file, &[]);
+                    self.frames_seen += 1;
+                    if self.frames_seen as usize == at.len() {
                         std::process::exit(0);
                     }
                 }
-                if configured != (width, height) {
-                    configured = if configure(&surface, width, height) { (width, height) } else { (0, 0) };
+                if self.configured != (width, height) {
+                    self.configured = if self.configure(width, height) { (width, height) } else { (0, 0) };
                 }
-                let frame = match if configured == (0, 0) { Err(wgpu::SurfaceError::Lost) } else { surface.get_current_texture() } {
+                let frame = match if self.configured == (0, 0) { Err(wgpu::SurfaceError::Lost) } else { self.surface.get_current_texture() } {
                     // Configuring a surface whose window is gone is an error: the frame is dropped and the surface is set
                     // up again when the next one arrives or the window gives a new one.
                     Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
-                        configured = (0, 0);
+                        self.configured = (0, 0);
                         None
                     }
                     Ok(f) => Some(f),
@@ -259,20 +328,21 @@ fn present_loop(
                     }
                 };
                 if let Some(frame) = frame {
-                    let mut encoder = device.create_command_encoder(&Default::default());
+                    let mut encoder = self.device.create_command_encoder(&Default::default());
                     let fxaa = hp3_render::quality::fxaa_now();
-                    if can_copy && look == NEUTRAL && !fxaa {
+                    if self.can_copy && self.look == NEUTRAL && !fxaa {
                         encoder.copy_texture_to_texture(image.as_image_copy(), frame.texture.as_image_copy(), wgpu::Extent3d { width: width.min(frame.texture.width()), height: height.min(frame.texture.height()), depth_or_array_layers: 1 });
                     } else {
-                        let a = adjust.get_or_insert_with(|| Adjust::new(&device, format));
-                        a.draw(&device, &queue, &mut encoder, &image, &frame.texture, look, fxaa);
+                        let a = self.adjust.get_or_insert_with(|| Adjust::new(&self.device, self.surface_format));
+                        a.draw(&self.device, &self.queue, &mut encoder, &image, &frame.texture, self.look, fxaa, !self.surface_format.is_srgb());
                     }
-                    queue.submit([encoder.finish()]);
+                    self.queue.submit([encoder.finish()]);
                     frame.present();
                 }
-                let _ = free.send(slot);
+                let _ = self.free.send(slot);
             }
         }
+        true
     }
 }
 
@@ -289,7 +359,7 @@ struct Adjust {
 }
 
 const ADJUST_SHADER: &str = "
-struct Params { look: vec4<f32> };
+struct Params { look: vec4<f32>, encode: vec4<f32> };
 @group(0) @binding(0) var frame: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 @group(0) @binding(2) var smp: sampler;
@@ -327,6 +397,10 @@ fn fxaa(pos: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     if (params.look.w > 0.5) { c = fxaa(pos.xy, vec2<f32>(size)); }
     var v = (c - vec3<f32>(0.5)) * params.look.z + vec3<f32>(0.5 + params.look.y);
     v = pow(clamp(v, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(params.look.x));
+    // a surface without an sRGB format takes the encoded value: what the hardware does for an sRGB one
+    if (params.encode.x > 0.5) {
+        v = select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), v * 12.92, v <= vec3<f32>(0.0031308));
+    }
     return vec4<f32>(v, 1.0);
 }
 ";
@@ -369,13 +443,13 @@ impl Adjust {
             multiview: None,
             cache: None,
         });
-        let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("adjust"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("adjust"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         Adjust { pipeline, layout, params, sampler }
     }
 
-    fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, image: &wgpu::Texture, target: &wgpu::Texture, look: [f32; 3], fxaa: bool) {
-        let bytes: Vec<u8> = [look[0], look[1], look[2], if fxaa { 1.0f32 } else { 0.0 }].iter().flat_map(|v| v.to_le_bytes()).collect();
+    fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, image: &wgpu::Texture, target: &wgpu::Texture, look: [f32; 3], fxaa: bool, encode: bool) {
+        let bytes: Vec<u8> = [look[0], look[1], look[2], if fxaa { 1.0f32 } else { 0.0 }, if encode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
         queue.write_buffer(&self.params, 0, &bytes);
         let view = image.create_view(&Default::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {

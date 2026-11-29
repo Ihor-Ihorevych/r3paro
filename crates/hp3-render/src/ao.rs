@@ -316,22 +316,28 @@ pub fn bake_cached(tris: &[[Vec3; 3]], queries: &[(Vec3, Vec3)], params: &Params
 pub fn bake(occ: &Occluders, queries: &[(Vec3, Vec3)], params: &Params) -> Vec<u8> {
     let mut out = vec![INVALID; queries.len()];
     const CHUNK: usize = 2048;
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1);
     let work = Mutex::new(out.chunks_mut(CHUNK).enumerate());
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                loop {
-                    let Some((ci, chunk)) = work.lock().ok().and_then(|mut w| w.next()) else { break };
-                    for (k, slot) in chunk.iter_mut().enumerate() {
-                        let (p, n) = queries[ci * CHUNK + k];
-                        let (ao, valid) = occ.occlusion(p, n, params);
-                        *slot = if valid { (ao.clamp(0.0, 1.0) * 254.0).round() as u8 } else { INVALID };
-                    }
-                }
-            });
+    let worker = || {
+        loop {
+            let Some((ci, chunk)) = work.lock().ok().and_then(|mut w| w.next()) else { break };
+            for (k, slot) in chunk.iter_mut().enumerate() {
+                let (p, n) = queries[ci * CHUNK + k];
+                let (ao, valid) = occ.occlusion(p, n, params);
+                *slot = if valid { (ao.clamp(0.0, 1.0) * 254.0).round() as u8 } else { INVALID };
+            }
         }
-    });
+    };
+    // The browser has one thread.
+    if cfg!(target_os = "emscripten") {
+        worker();
+    } else {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(1);
+        std::thread::scope(|s| {
+            for _ in 0..threads {
+                s.spawn(worker);
+            }
+        });
+    }
     out
 }
 

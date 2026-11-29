@@ -1,0 +1,17 @@
+[package]
+name = "hp3-web"
+description = "The browser build (Emscripten): the hp3 app as an executable of its own, since `hp3` also builds a cdylib for Android, which cannot link as an Emscripten executable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hp3web"
+path = "src/main.rs"
+
+[dependencies]
+hp3 = { path = "../hp3" }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+sdl3 = "0.20"

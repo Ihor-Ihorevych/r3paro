@@ -1,0 +1,20 @@
+# The browser build (docs/web.md): `cargo build --target wasm32-unknown-emscripten -p hp3-web` with the Emscripten SDK on PATH, the linker set to
+# apps/hp3-web/emcc-link (CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_LINKER) and CMAKE_GENERATOR=Ninja. The page is apps/hp3-web/shell.html.
+[target.wasm32-unknown-emscripten]
+rustflags = [
+    # wgpu's GL backend names two EGL 1.5 functions Emscripten lacks; it only calls them when the display reports EGL 1.5
+    "-C", "link-arg=-sERROR_ON_UNDEFINED_SYMBOLS=0",
+    # one thread: the game loop waits (sleep, vsync) by suspending into the browser (JSPI), the same way as the C++ web build
+    "-C", "link-arg=-sJSPI",
+    "-C", "link-arg=-sALLOW_MEMORY_GROWTH=1",
+    "-C", "link-arg=-sINITIAL_MEMORY=768MB",
+    "-C", "link-arg=-sMAXIMUM_MEMORY=4GB",
+    "-C", "link-arg=-sSTACK_SIZE=8MB",
+    "-C", "link-arg=-sMIN_WEBGL_VERSION=2",
+    "-C", "link-arg=-sMAX_WEBGL_VERSION=2",
+    "-C", "link-arg=-sFULL_ES3=1",
+    "-C", "link-arg=-sFORCE_FILESYSTEM=1",
+    "-C", "link-arg=-sEXIT_RUNTIME=1",
+    "-C", "link-arg=-sEXPORTED_RUNTIME_METHODS=FS,ccall",
+    "-C", "link-arg=-sENVIRONMENT=web",
+]

@@ -56,6 +56,8 @@ pub struct Loader<'s> {
     pub set: &'s PackageSet,
     images: RefCell<HashMap<ObjKey, Option<Rc<Image>>>>,
     raw_images: RefCell<HashMap<ObjKey, Option<Rc<Image>>>>,
+    /// Image indices made up for a shader's opacity+diffuse pair (above any real export index), by that pair: a `usize` is 32 bits on the web target, too narrow to pack both indices into one.
+    synthetic: RefCell<HashMap<(usize, usize), usize>>,
     assets: RefCell<HashMap<ObjKey, Option<Rc<Asset>>>>,
     /// `Current` of material switches as the running game has them (scripts flip them: the water Glacius freezes).
     /// A switch not in here shows what its file says.
@@ -82,7 +84,7 @@ pub fn tag_rotator(tag: &Tag<'_>) -> Option<[i32; 3]> {
 
 impl<'s> Loader<'s> {
     pub fn new(set: &'s PackageSet) -> Self {
-        Loader { set, images: RefCell::new(HashMap::new()), raw_images: RefCell::new(HashMap::new()), assets: RefCell::new(HashMap::new()), switch_current: RefCell::new(HashMap::new()), switch_seen: std::cell::Cell::new(false) }
+        Loader { set, images: RefCell::new(HashMap::new()), raw_images: RefCell::new(HashMap::new()), synthetic: RefCell::new(HashMap::new()), assets: RefCell::new(HashMap::new()), switch_current: RefCell::new(HashMap::new()), switch_seen: std::cell::Cell::new(false) }
     }
 
     /// Forgets the switches' run-time entries (a new level starts them over).
@@ -173,7 +175,11 @@ impl<'s> Loader<'s> {
             if let Some((o, d)) = pair {
                 let (dp, di) = self.base_texture(&p, d)?;
                 let (op, oi) = self.base_texture(&p, o)?;
-                let synthetic = (1usize << 40) | (oi << 20) | di;
+                let synthetic = {
+                    let mut ids = self.synthetic.borrow_mut();
+                    let next = (1usize << 30) + ids.len();
+                    *ids.entry((oi, di)).or_insert(next)
+                };
                 if self.images.borrow().get(&key(&dp, synthetic)).is_none() {
                     let diffuse = self.decode_image_alpha(&dp, di, true)?;
                     let map = self.decode_image_alpha(&op, oi, true)?;

@@ -68,7 +68,8 @@ fn font_file(family: &str) -> Option<Vec<u8>> {
             }
         }
     }
-    for p in ["/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"] {
+    // (the browser build: the page puts Noto Sans there, which covers Latin and Cyrillic)
+    for p in ["/system/fonts/Roboto-Regular.ttf", "/system/fonts/DroidSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/fonts/NotoSans-Regular.ttf"] {
         if let Ok(data) = std::fs::read(p) {
             return Some(data);
         }
