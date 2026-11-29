@@ -45,8 +45,18 @@ use android as platform;
 
 #[cfg(not(target_os = "android"))]
 mod platform {
-    pub fn set_in_menu(_open: bool) {}
-    pub fn set_cutscene(_on: bool) {}
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // What the browser page's touch controls read (`web_state`); nothing reads them on the desktop.
+    pub static IN_MENU: AtomicBool = AtomicBool::new(true);
+    pub static CUTSCENE: AtomicBool = AtomicBool::new(false);
+    pub static HIPPOGRIFF: AtomicBool = AtomicBool::new(false);
+    pub static CAPTAIN_NEAR: AtomicBool = AtomicBool::new(false);
+    pub fn set_in_menu(open: bool) {
+        IN_MENU.store(open, Ordering::Relaxed);
+    }
+    pub fn set_cutscene(on: bool) {
+        CUTSCENE.store(on, Ordering::Relaxed);
+    }
     pub fn set_creature(_on: bool) {}
     pub fn set_level(_name: &str) {}
     pub fn surface_alive() -> bool {
@@ -99,9 +109,38 @@ mod platform {
     }
     pub fn note_saved() {}
     /// Buckbeak's flight (the phone's touch layout can swap its halves; the desktop has nothing to swap).
-    pub fn set_flight(_on: bool) {}
+    pub fn set_flight(on: bool) {
+        HIPPOGRIFF.store(on, Ordering::Relaxed);
+    }
     /// The player can talk to the Quidditch captain (the phone shows its TALK button; the desktop has the E key).
-    pub fn set_captain_near(_on: bool) {}
+    pub fn set_captain_near(on: bool) {
+        CAPTAIN_NEAR.store(on, Ordering::Relaxed);
+    }
+}
+
+/// The game's state for the browser page's touch controls, as the Android build's JNI getters give the Java overlay: bit 0 a menu takes the
+/// cursor, 1 a cutscene holds the player, 2 the player steers a creature (rabbit, dragon, chicken: EXIT shows), 3 flying (Buckbeak, wing
+/// flap: the stick sends the arrow keys), 4 on Buckbeak, 5 a Quidditch match (broom), 6 next to the Quidditch captain (TALK shows), 7 the
+/// player is Ron, 8 Carpe is selected.
+#[cfg(not(target_os = "android"))]
+pub fn web_state() -> i32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bit = |on: bool, n: u32| if on { 1 << n } else { 0 };
+    bit(platform::IN_MENU.load(Relaxed), 0)
+        | bit(platform::CUTSCENE.load(Relaxed), 1)
+        | bit(CREATURE.load(Relaxed), 2)
+        | bit(FLYING.load(Relaxed), 3)
+        | bit(platform::HIPPOGRIFF.load(Relaxed), 4)
+        | bit(broom::on_broom(), 5)
+        | bit(platform::CAPTAIN_NEAR.load(Relaxed), 6)
+        | bit(hp3_world::natives::PLAYER_IS_RON.load(Relaxed), 7)
+        | bit(hp3_world::natives::CARPE_PICK.load(Relaxed), 8)
+}
+
+/// A debug or game command from the page (`cheat spellswitch` for the Carpe button, `menu graphics`, ...), as the phone's overlay sends them.
+#[cfg(not(target_os = "android"))]
+pub fn web_command(text: &str) {
+    commands::push(text.to_string());
 }
 
 /// The ini's name for a key.

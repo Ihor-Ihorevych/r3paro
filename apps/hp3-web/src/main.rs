@@ -24,3 +24,22 @@ pub extern "C" fn flipendo_raw_mouse(dx: i32, dy: i32) {
 pub extern "C" fn flipendo_set_fps_limit(fps: i32) {
     hp3app::set_fps_limit(fps.max(0) as u32);
 }
+
+/// The game's state for the touch controls (see `hp3app::web_state` for the bits).
+#[cfg(target_os = "emscripten")]
+#[unsafe(no_mangle)]
+pub extern "C" fn flipendo_state() -> i32 {
+    hp3app::web_state()
+}
+
+/// A game command from the page (the Carpe button sends `cheat spellswitch`).
+#[cfg(target_os = "emscripten")]
+#[unsafe(no_mangle)]
+pub extern "C" fn flipendo_command(text: *const std::ffi::c_char) {
+    if text.is_null() {
+        return;
+    }
+    // SAFETY: the page passes a NUL-terminated string it allocated for the call.
+    let text = unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy();
+    hp3app::web_command(&text);
+}
