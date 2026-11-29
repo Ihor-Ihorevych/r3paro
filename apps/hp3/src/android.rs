@@ -323,7 +323,8 @@ pub extern "system" fn Java_com_ut2004_android_GameActivity_nativeGfxState(_env:
         | if hp3_world::natives::PLAYER_IS_RON.load(Ordering::Relaxed) { 4 } else { 0 }
 }
 
-/// The phone's display runs at the game's own rate: no blending between ticks.
+/// The phone ticks at most once a frame, with the time a slow frame took; it blends between ticks only above a 60 fps limit
+/// (the main loop's phone branch).
 pub fn interpolate() -> bool {
     false
 }

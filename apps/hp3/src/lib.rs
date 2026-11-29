@@ -605,6 +605,8 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     let mut cast = hp3_world::casttest::CastTest::from_env();
     let mut cast_ticks = 0u32;
     let mut accumulator = 0.0f32;
+    // The length of the phone's last world tick: the frames after it are blended by the share of it that has passed.
+    let mut last_step = 1.0f32 / 60.0;
     let mut switch_check = 0u32;
     let (mut cam_from, mut cam_to, mut cam_tick) = (camera, camera, 0u64);
     let mut fog_state = hp3_engine::FogState::default();
@@ -620,6 +622,8 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     // one). A Quidditch match's frame budget is chosen from it (`quidditch::lod`).
     let mut avg_frame_ms = 0.0f32;
     let mut fps_timer = Instant::now();
+    // The world ticks counted at the last perf line (the phone's log shows ticks per second next to the frame rate).
+    let mut ticks_seen = present::TICKS.load(std::sync::atomic::Ordering::Relaxed);
     let mut free_camera = false;
     let mut in_menu = false;
     // The Settings view (F12; F11 opens it on the level list; the phone's touch panel opens it with `menu <tab>`).
@@ -1131,12 +1135,26 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                 accumulator -= 1.0 / 60.0;
             }
         } else {
-            // The world never ticks faster than 60 Hz: scripts (the imp cutscene's among them) advance by whole
-            // ticks, so a faster monitor would play them too fast. A slower frame ticks with the time it took.
+            // The phone: the world never ticks faster than 60 Hz (scripts, the imp cutscene's among them, advance by
+            // whole ticks) and never twice in one frame (ticks are what costs the phone most). Fast frames tick whole
+            // 1/60 s steps and keep the rest; a slow frame ticks once with the time it took (up to 1/30 s).
             accumulator += dt;
             if accumulator >= 1.0 / 60.0 - 0.0005 {
-                tick_world(&mut vm, accumulator.min(1.0 / 30.0), &mut cast, &mut cast_ticks);
-                accumulator = 0.0;
+                let step = if accumulator < 2.0 / 60.0 { accumulator.min(1.0 / 60.0) } else { accumulator.min(1.0 / 30.0) };
+                tick_world(&mut vm, step, &mut cast, &mut cast_ticks);
+                accumulator = (accumulator - step).max(0.0);
+                if accumulator >= 1.0 / 60.0 {
+                    // More than a tick behind: the rest is dropped, not caught up.
+                    accumulator = 0.0;
+                }
+                last_step = step;
+            }
+            // Above a 60 limit the frames between ticks show the world blended toward the newest tick, as on the
+            // desktop (without it a 90 fps phone showed a new picture every second frame: a 45 Hz world). At 60 or
+            // below every frame shows its tick as it is, with no blending delay.
+            let limit = platform::fps_limit();
+            if limit == 0 || limit > 60 {
+                blend = (accumulator / last_step).clamp(0.0, 1.0);
             }
         }
         stages.push(("ticks", frame_start.elapsed().as_secs_f32() * 1000.0));
@@ -1192,6 +1210,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             let _ = window.set_title(&format!("hp3 - {}", pkg.name));
             eprintln!("travelled to {} in {:?}", pkg.name, t.elapsed());
             accumulator = 0.0;
+            last_step = 1.0 / 60.0;
             last = Instant::now();
             if let Some(a) = &mut audio {
                 a.stop_all();
@@ -1291,8 +1310,11 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         avg_frame_ms += (took - avg_frame_ms) * if avg_frame_ms > 0.0 { 0.1 } else { 1.0 };
         if fps_timer.elapsed().as_secs_f32() >= 1.0 {
             let fps = frames as f32 / fps_timer.elapsed().as_secs_f32();
+            let ticks_now = present::TICKS.load(std::sync::atomic::Ordering::Relaxed);
+            let tps = ticks_now.saturating_sub(ticks_seen) as f32 / fps_timer.elapsed().as_secs_f32();
+            ticks_seen = ticks_now;
             if std::env::var_os("HP3_PERF").is_some() || cfg!(target_os = "android") {
-                eprintln!("perf: {fps:.0} fps, {}", perf.report());
+                eprintln!("perf: {fps:.0} fps, {tps:.0} ticks/s, {}", perf.report());
                 let (skinned, plain, drawn, transform, total) = hp3_engine::take_instance_times();
                 eprintln!("perf: instances: skinned meshes {skinned:.0} ms/s ({} per frame), other meshes {plain:.0} ms/s, placing drawn actors {transform:.0} ms/s, whole function {total:.0} ms/s", drawn / perf.frames.max(1) as u64);
                 let (posed, draws, upload_ns) = hp3_render::dynamic::take_draw_counts();
