@@ -490,6 +490,7 @@ dependencies = [
  "mimalloc",
  "png",
  "pollster",
+ "raw-window-handle",
  "sdl3",
  "wgpu",
 ]
@@ -628,6 +629,14 @@ dependencies = [
  "hp3-script",
  "hp3-world",
  "png",
+]
+
+[[package]]
+name = "hp3-web"
+version = "0.9.1"
+dependencies = [
+ "hp3",
+ "sdl3",
 ]
 
 [[package]]

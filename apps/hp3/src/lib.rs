@@ -5,6 +5,7 @@
 //! (`PlayerCalcView`). F1 switches to a free camera (WASD, mouse, Space/Ctrl, Shift) and back.
 /// The scripts build and drop small boxes and vectors all the time (every vector read is an allocation): mimalloc serves them
 /// several times faster than the platform allocator.
+#[cfg(not(target_os = "emscripten"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -349,8 +350,28 @@ fn game_camera(vm: &mut Vm<'_>) -> Option<Camera> {
     Some(Camera { position: p - back * 220.0 + Vec3::Z * 90.0, rotation: [-2500, yaw, 0], fov_degrees: 90.0 })
 }
 
+/// The browser has no environment to start a program in: the page writes `/hp3.env` (`NAME=value` lines, the variables the game reads
+/// such as `HP3_NO_AUDIO` or `HP3_FPS`) and they are set here, before anything reads them.
+#[cfg(target_os = "emscripten")]
+fn load_web_env() {
+    let Ok(text) = std::fs::read_to_string("/hp3.env") else { return };
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            // SAFETY: the game is still single-threaded (this is the first thing `main` does).
+            unsafe { std::env::set_var(k.trim(), v.trim()) };
+        }
+    }
+}
+
 /// The desktop entry: the folder and map come from the command line.
+/// The frame rate limit (0 for none), for the browser page's slider (the desktop sets it with F10 and `HP3_FPS`).
+pub fn set_fps_limit(fps: u32) {
+    platform::set_fps_limit(fps);
+}
+
 pub fn desktop_main() -> ExitCode {
+    #[cfg(target_os = "emscripten")]
+    load_web_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(root) = args.first().map(PathBuf::from) else {
         eprintln!("usage: hp3 <HP3 folder> [map]");
@@ -365,17 +386,65 @@ pub fn desktop_main() -> ExitCode {
     }
 }
 
+/// Play takes the mouse relative (the view turns with it), a menu gives the cursor back. In the browser the page owns the pointer lock (it also
+/// serves the touch controls' look area): the game only tells it whether it wants the lock, and the movement comes back as `flipendo_raw_mouse`.
+fn look_mode(sdl: &sdl3::Sdl, window: &sdl3::video::Window, on: bool) {
+    #[cfg(target_os = "emscripten")]
+    {
+        let _ = (sdl, window);
+        unsafe extern "C" {
+            fn emscripten_run_script(script: *const std::ffi::c_char);
+        }
+        let script = if on { c"window.flipendoWantLock = true" } else { c"window.flipendoWantLock = false" };
+        // SAFETY: a plain call into Emscripten's runtime with a NUL-terminated string.
+        unsafe { emscripten_run_script(script.as_ptr()) };
+    }
+    #[cfg(not(target_os = "emscripten"))]
+    sdl.mouse().set_relative_mouse_mode(window, on);
+}
+
+/// Waits. In the browser the one thread cannot sleep: the game suspends (JSPI) and the browser gets its turn (drawing, input, timers).
+fn nap(d: std::time::Duration) {
+    #[cfg(target_os = "emscripten")]
+    {
+        unsafe extern "C" {
+            fn emscripten_sleep(ms: u32);
+        }
+        // SAFETY: plain call into Emscripten's runtime; the game's loop runs under JSPI (see .cargo/config.toml).
+        unsafe { emscripten_sleep(d.as_millis() as u32) }
+    }
+    #[cfg(not(target_os = "emscripten"))]
+    std::thread::sleep(d);
+}
+
+/// What wgpu needs to make a surface for the SDL window. On the web the sdl3 crate has no window-handle support; wgpu's GL
+/// backend there draws on the page's one canvas, so a web handle with a fixed id is all it asks for.
+#[cfg(not(target_os = "emscripten"))]
+fn surface_target(window: &sdl3::video::Window) -> Result<wgpu::SurfaceTargetUnsafe, String> {
+    // SAFETY: the callers keep the window alive for as long as the surface.
+    unsafe { wgpu::SurfaceTargetUnsafe::from_window(window).map_err(|e| e.to_string()) }
+}
+
+#[cfg(target_os = "emscripten")]
+fn surface_target(_window: &sdl3::video::Window) -> Result<wgpu::SurfaceTargetUnsafe, String> {
+    use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WebDisplayHandle, WebWindowHandle};
+    Ok(wgpu::SurfaceTargetUnsafe::RawHandle {
+        raw_display_handle: RawDisplayHandle::Web(WebDisplayHandle::new()),
+        raw_window_handle: RawWindowHandle::Web(WebWindowHandle::new(1)),
+    })
+}
+
 /// The GPU for the window: the first graphics API of `HP3_BACKEND` (see `hp3_render::gpu::backend_order`) whose adapter
 /// can show the window and give a device. Vulkan is tried first; a phone whose Vulkan driver fails falls back to
 /// OpenGL ES.
 fn open_gpu(
     window: &sdl3::video::Window,
-) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::SurfaceCapabilities, wgpu::TextureFormat, Renderer), String> {
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, wgpu::SurfaceCapabilities, wgpu::TextureFormat, wgpu::TextureFormat, Renderer), String> {
     let mut failed = Vec::new();
     for backends in hp3_render::gpu::backend_order() {
         let instance = hp3_render::gpu::instance_for(backends);
         // SAFETY: the window outlives the surface; both live until the end of `run`.
-        let surface = match unsafe { wgpu::SurfaceTargetUnsafe::from_window(window).map_err(|e| e.to_string()).and_then(|t| instance.create_surface_unsafe(t).map_err(|e| e.to_string())) } {
+        let surface = match unsafe { surface_target(window).and_then(|t| instance.create_surface_unsafe(t).map_err(|e| e.to_string())) } {
             Ok(s) => s,
             Err(e) => {
                 failed.push(format!("{backends:?}: surface: {e}"));
@@ -398,13 +467,17 @@ fn open_gpu(
             failed.push(format!("{backends:?}: the surface has no formats"));
             continue;
         };
-        let format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
+        let surface_format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(first);
+        // The game draws for an sRGB target (the hardware encodes what the shaders write). A surface with no sRGB format (WebGL's default
+        // framebuffer) is shown by the presenter's last pass, which encodes: the frame images stay sRGB.
+        let format = if surface_format.is_srgb() { surface_format } else { surface_format.add_srgb_suffix() };
+        eprintln!("surface formats {:?}, surface {surface_format:?}, frames {format:?}", caps.formats);
         match Renderer::with_adapter(&adapter, format) {
             Ok(renderer) => {
                 for f in &failed {
                     eprintln!("GPU: skipped {f}");
                 }
-                return Ok((instance, surface, caps, format, renderer));
+                return Ok((instance, surface, caps, surface_format, format, renderer));
             }
             Err(e) => failed.push(format!("{backends:?}: {e}")),
         }
@@ -462,7 +535,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     }
     let mut window = builder.build()?;
 
-    let (instance, surface, caps, format, renderer) = open_gpu(&window)?;
+    let (instance, surface, caps, surface_format, format, renderer) = open_gpu(&window)?;
     eprintln!("GPU: {}", renderer.adapter_info);
     let mut gpu_scene = renderer.upload_scene(&scene);
     let mut switched = hp3_engine::switched_batches(&scene);
@@ -474,7 +547,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     let (mut width, mut height) = window.size_in_pixels();
     eprintln!("window: {width}x{height} pixels, {:?} points", window.size());
     // Frames are drawn off-screen and shown by a thread of their own, so waiting for the display does not hold up the game.
-    let mut presenter = present::Presenter::new(surface, &caps, renderer.device.clone(), renderer.queue.clone(), format, width, height)
+    let mut presenter = present::Presenter::new(surface, &caps, renderer.device.clone(), renderer.queue.clone(), format, surface_format, width, height)
         .ok_or("the presenting thread could not be started")?;
     let mut targets = hp3_render::gpu::FrameTargets::new(&renderer, width.max(1), height.max(1));
 
@@ -483,7 +556,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     drop(scene);
     loader.trim();
     let mut camera = Camera { position: start + Vec3::Z * 50.0, rotation: [start_rot[0], start_rot[1], 0], fov_degrees: 90.0 };
-    sdl.mouse().set_relative_mouse_mode(&window, true);
+    look_mode(&sdl, &window, true);
     let mut events = sdl.event_pump()?;
     // No gamepad subsystem is not fatal: the keyboard and the touch controls still work.
     let mut pad = sdl.gamepad().map(gamepad::Pad::new).map_err(|e| eprintln!("gamepad: off ({e})")).ok();
@@ -563,7 +636,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         if menu != in_menu {
             in_menu = menu;
             platform::set_in_menu(menu);
-            sdl.mouse().set_relative_mouse_mode(&window, !menu);
+            look_mode(&sdl, &window, !menu);
         }
         let captain_near = !in_menu && !settings_view.open && !captain_talk.open && !match_running && hp3_world::quidditch::captain::near(&mut vm);
         platform::set_captain_near(captain_near);
@@ -908,7 +981,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         }
         // The window's surface is gone (the app is in the background): nothing is drawn until it is back.
         if !platform::surface_alive() {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            nap(std::time::Duration::from_millis(50));
             surface_was_gone = true;
             last = Instant::now();
             continue;
@@ -916,14 +989,14 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         // The presenter could not set its surface up: try again with a new one.
         if presenter.take_broken() {
             surface_was_gone = true;
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            nap(std::time::Duration::from_millis(100));
         }
         if surface_was_gone {
             surface_was_gone = false;
             (width, height) = window.size_in_pixels();
             // The native window is a new one: the old surface is dead, so the presenter gets a surface made from it.
             // SAFETY: the window outlives the presenter, which is declared after it and dropped first.
-            match unsafe { wgpu::SurfaceTargetUnsafe::from_window(&window).map_err(|e| e.to_string()).and_then(|t| instance.create_surface_unsafe(t).map_err(|e| e.to_string())) } {
+            match unsafe { surface_target(&window).and_then(|t| instance.create_surface_unsafe(t).map_err(|e| e.to_string())) } {
                 Ok(s) => {
                     eprintln!("surface: new one for the returned window ({width}x{height})");
                     presenter.replace_surface(s)
@@ -933,16 +1006,33 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             presenter.resize(width, height);
             targets.update(&renderer, width.max(1), height.max(1));
         }
+        // The browser draws and handles input only between our turns: the loop hands it the thread once per frame (waiting for the limit does).
+        #[cfg(target_os = "emscripten")]
+        let mut handed_over = false;
         // Settings > FPS limit: a frame takes at least that long.
         if let Some(budget) = platform::frame_budget() {
             // Sleep for most of the wait and spin the rest: a sleep alone overshoots by a few milliseconds.
-            let spent = last.elapsed().as_secs_f32();
-            if spent < budget - 0.002 {
-                std::thread::sleep(std::time::Duration::from_secs_f32(budget - 0.002 - spent));
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                let spent = last.elapsed().as_secs_f32();
+                if spent < budget - 0.002 {
+                    nap(std::time::Duration::from_secs_f32(budget - 0.002 - spent));
+                }
+                while last.elapsed().as_secs_f32() < budget {
+                    std::hint::spin_loop();
+                }
             }
+            // The browser's timers have a millisecond grain and spinning would hold up its one thread: wait out the rest in whole milliseconds, rounded up.
+            #[cfg(target_os = "emscripten")]
             while last.elapsed().as_secs_f32() < budget {
-                std::hint::spin_loop();
+                let left_ms = ((budget - last.elapsed().as_secs_f32()) * 1000.0).ceil().max(1.0) as u64;
+                nap(std::time::Duration::from_millis(left_ms));
+                handed_over = true;
             }
+        }
+        #[cfg(target_os = "emscripten")]
+        if !handed_over {
+            nap(std::time::Duration::ZERO);
         }
         let now = Instant::now();
         let dt = (now - last).as_secs_f32().min(0.1);

@@ -11,15 +11,15 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 static START: Once = Once::new();
 static SHADOWS: AtomicBool = AtomicBool::new(true);
-static HIGH: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+static HIGH: AtomicBool = AtomicBool::new(!cfg!(any(target_os = "android", target_os = "emscripten")));
 static AA: AtomicU8 = AtomicU8::new(Aa::Msaa4 as u8);
 static TONEMAP: AtomicBool = AtomicBool::new(true);
 static RIM: AtomicBool = AtomicBool::new(true);
 static HEIGHT_FOG: AtomicBool = AtomicBool::new(true);
 // The one effect that costs an extra pass (the particles are drawn after the scene, reading its depth): off on the phone by default.
-static SOFT: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+static SOFT: AtomicBool = AtomicBool::new(!cfg!(any(target_os = "android", target_os = "emscripten")));
 // Baked ambient occlusion costs nothing a frame but rays when a level is first built: off on the phone until measured there.
-static BAKED_AO: AtomicBool = AtomicBool::new(!cfg!(target_os = "android"));
+static BAKED_AO: AtomicBool = AtomicBool::new(!cfg!(any(target_os = "android", target_os = "emscripten")));
 static BLOBS: AtomicBool = AtomicBool::new(true);
 
 /// How edges are smoothed.
