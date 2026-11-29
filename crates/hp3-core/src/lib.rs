@@ -9,15 +9,30 @@ pub use ini::Ini;
 
 const SETTINGS_FILE: &str = "hp3-settings.ini";
 
+/// A language code as the launcher writes it, in lower case: letters and digits, at most 8 of them.
+fn language_code(raw: String) -> Option<String> {
+    let l = raw.trim().to_ascii_lowercase();
+    (!l.is_empty() && l.len() <= 8 && l.chars().all(|c| c.is_ascii_alphanumeric())).then_some(l)
+}
+
 /// The language the player chose, in lower case (`int` is English): `HP3_LANGUAGE`, or the one Flipendo's launcher wrote next
 /// to the game (`.flipendo-language`). None when nothing was chosen: the install's own language then stands. The texts
-/// (`Config`) and the voices (the package set) both follow it.
+/// (`Config`) follow it, and the voices too unless `chosen_voice_language` names another.
 pub fn chosen_language(root: &Path) -> Option<String> {
     std::env::var("HP3_LANGUAGE")
         .ok()
         .or_else(|| std::fs::read_to_string(root.join(".flipendo-language")).ok())
-        .map(|l| l.trim().to_ascii_lowercase())
-        .filter(|l| !l.is_empty() && l.len() <= 8 && l.chars().all(|c| c.is_ascii_alphanumeric()))
+        .and_then(language_code)
+}
+
+/// The language of the voices (the localized sound packages): `HP3_VOICE_LANGUAGE`, or the one the launcher wrote next to the
+/// game (`.flipendo-voice-language`), else `chosen_language`, so a player who picked only a text language hears the same one.
+pub fn chosen_voice_language(root: &Path) -> Option<String> {
+    std::env::var("HP3_VOICE_LANGUAGE")
+        .ok()
+        .or_else(|| std::fs::read_to_string(root.join(".flipendo-voice-language")).ok())
+        .and_then(language_code)
+        .or_else(|| chosen_language(root))
 }
 
 /// The configuration of an install: `Default.ini` with `User.ini` over it, and the localization files of the
@@ -215,6 +230,31 @@ mod tests {
         let root = install("garbled");
         std::fs::write(root.join(".flipendo-language"), "../../etc\n").unwrap();
         assert_eq!(Config::load(&root).language, "rus");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod chosen_language_tests {
+    use super::*;
+
+    #[test]
+    fn voices_follow_their_own_file_else_the_text_language() {
+        let root = std::env::temp_dir().join(format!("hp3-lang-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        if std::env::var_os("HP3_LANGUAGE").is_some() || std::env::var_os("HP3_VOICE_LANGUAGE").is_some() {
+            return; // the environment overrides the files this test writes
+        }
+        assert_eq!(chosen_voice_language(&root), None);
+        std::fs::write(root.join(".flipendo-language"), "RUS
+").unwrap();
+        assert_eq!(chosen_voice_language(&root).as_deref(), Some("rus"));
+        std::fs::write(root.join(".flipendo-voice-language"), "int").unwrap();
+        assert_eq!(chosen_language(&root).as_deref(), Some("rus"));
+        assert_eq!(chosen_voice_language(&root).as_deref(), Some("int"));
+        // A malformed code is ignored and the text language stands in.
+        std::fs::write(root.join(".flipendo-voice-language"), "not a code!").unwrap();
+        assert_eq!(chosen_voice_language(&root).as_deref(), Some("rus"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

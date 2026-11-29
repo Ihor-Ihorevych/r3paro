@@ -164,7 +164,8 @@ cargo run --release -p hp3-run -- levels <HP3 folder>
 ## Languages
 
 An install can hold several languages at once. The player's choice (`HP3_LANGUAGE`, or `.flipendo-language` next to the game, which the
-launcher writes; `int` is English) picks both the texts and the voices; with no choice the install's own language (`Default.ini`) stands.
+launcher writes; `int` is English) picks the texts and, unless told otherwise, the voices; `HP3_VOICE_LANGUAGE`, or `.flipendo-voice-language` next to the game,
+picks the voices (and the localised art that rides with them) apart from the texts (`hp3_core::chosen_voice_language`). With no choice the install's own language (`Default.ini`) stands.
 
 - **Texts:** `System/<Package>.<lang>` (`HpMenu.int`, `HpMenu.rus`...), read by `Config::localize`; a missing text falls back to `int`, then to the
   edition's own language.

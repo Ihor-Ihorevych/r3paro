@@ -60,9 +60,9 @@ pub struct PackageSet {
 
 impl PackageSet {
     /// Indexes every package file under the install's package folders, with the voices of the language the player chose
-    /// (`hp3_core::chosen_language`), else of the install's own.
+    /// (`hp3_core::chosen_voice_language`: its own choice, else the text language), else of the install's own.
     pub fn open(root: &Path) -> Result<PackageSet> {
-        PackageSet::open_with_language(root, hp3_core::chosen_language(root).as_deref())
+        PackageSet::open_with_language(root, hp3_core::chosen_voice_language(root).as_deref())
     }
 
     /// Like `open`, with the language named (`int` is English, `rus`...): the localized packages (`alldialog.rus_uax`) of that

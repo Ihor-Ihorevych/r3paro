@@ -156,6 +156,7 @@ Environment variables (set them before starting, e.g. `$env:HP3_FPS = 0` in Powe
 | `HP3_FOV_OFFSET=<degrees>` | degrees added to the game's field of view (20 by default, as on the phone) |
 | `HP3_FIRST_PERSON=1` | camera in the character's head |
 | `HP3_LANGUAGE=<ext>` | interface language: `int` (English), `ukr`, `bel`, `geo`, `lav`; also read from a `.flipendo-language` file next to the game (the Android launcher writes it). Menus and loading tips only: subtitles stay in the edition's language |
+| `HP3_VOICE_LANGUAGE=<ext>` | language of the voices (localized sound packages such as `alldialog.rus_uax`), apart from the texts; default: `HP3_LANGUAGE`. Also read from `.flipendo-voice-language` next to the game |
 | `HP3_HIT_LOG=1` | prints what blocks a character (for collision bugs) |
 | `HP3_UNLIT=1` | lighting off |
 | `HP3_BACKEND=<api>` | graphics API: `auto` (default: Vulkan, then DX12 on Windows, then OpenGL), `vulkan`, `gl` (OpenGL; OpenGL ES 3 on a phone), `dx12`, `metal`. The Android launcher sets it from its Renderer choice |
