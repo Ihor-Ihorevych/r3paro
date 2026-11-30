@@ -587,6 +587,7 @@ dependencies = [
  "hp3-assets",
  "hp3-package",
  "log",
+ "naga",
  "pollster",
  "wgpu",
 ]

@@ -940,7 +940,10 @@ pub fn actor_instances(
     let mut casters: Vec<ShadowCaster> = Vec::new();
     let player_pc = hp3_world::world(vm).player;
     let player_pawn = player_pc.and_then(|pc| hp3_world::get(vm, pc, "Pawn").as_obj());
-    let pawn_class = vm.db.find("Pawn");
+    // Only the characters (HPCharacter: Harry, Ron, students, teachers, Buckbeak...) and the creatures and enemies (Creatures: imps,
+    // pixies, skeletons, Dementors, crabs, salamanders, the Monster Book...) cast shadows. The other pawns (chest/knight/pumpkin
+    // spawners, statues, tapestries, Spongify pads, the Snitch and the other HPProps, cameras) do not.
+    let shadow_classes: Vec<_> = ["HPCharacter", "Creatures"].into_iter().filter_map(|n| vm.db.find(n)).collect();
     let time = if lighting.is_some() {
         cache.light.begin_frame(vm);
         let t = actor_light::level_time(vm);
@@ -1152,7 +1155,10 @@ pub fn actor_instances(
         // A soft shadow on the ground under a pawn (not in the original): from the strongest light on it, stretched away from it.
         // With real shadows on, the blob shrinks to a contact patch under the feet and the pawn joins the shadow map's casters.
         let mut caster = None;
-        if draw_type == DT_MESH && shadows_on && pawn_class.is_some_and(|p| vm.db.objects.get(a).class.is_some_and(|c| vm.is_child_of(c, p))) {
+        let casts_shadow = || {
+            Some(a) == player_pawn || vm.db.objects.get(a).class.is_some_and(|c| shadow_classes.iter().any(|&s| vm.is_child_of(c, s)))
+        };
+        if draw_type == DT_MESH && shadows_on && casts_shadow() {
             if blobs && let Some(s) = pawn_shadow(vm, a, shown, &light, real_shadows) {
                 shadows.push(s);
             }

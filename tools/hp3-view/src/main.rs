@@ -3,7 +3,9 @@
 //! - `shot <HP3 folder> <map> <out.png> [x,y,z,pitch,yaw]`: the level's static geometry, from the first
 //!   player start unless a camera is given.
 //! - `play <HP3 folder> <map> <out.png> [ticks]`: loads the level into the world, runs it, and renders the
-//!   static geometry plus the live actors from behind the player's pawn.
+//!   static geometry plus the live actors from behind the player's pawn. `HP3_BENCH=<frames>` first times the GPU's frame
+//!   with the characters' shadow off and on (`WGPU_POWER_PREF=low` picks an integrated GPU, nearer a phone's; `HP3_SIZE`,
+//!   `HP3_SHADOW_QUALITY`, `HP3_AA` and `HP3_BACKEND` as in the game).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -531,6 +533,14 @@ fn play(root: &Path, map: &str, out: &Path, ticks: u32) -> Result<(), Box<dyn st
     eprintln!("fog at the camera: {fog:?}");
     renderer.set_fog(fog);
     let gpu_scene = renderer.upload_scene(&scene);
+    // A benchmark takes the actors the way the game does, seen from the camera (which also centres the characters' shadow on
+    // the pawn nearest it).
+    let instances = if std::env::var_os("HP3_BENCH").is_some() {
+        let view = hp3_engine::View { eye: camera.position, forward: camera.forward(), fov_degrees: camera.fov_degrees };
+        hp3_engine::actor_instances(&mut vm, &loader, &renderer, &dynamic, &mut cache, lighting.as_ref(), Some(view), None, 1.0)
+    } else {
+        instances
+    };
     let refs: Vec<_> = instances.iter().map(|(m, t, l)| (m.as_ref(), *t, l.clone())).collect();
     // The HUD over the scene (HP3_NO_HUD=1 leaves it out).
     let mut hud_cache = hp3_engine::HudCache::default();
@@ -550,6 +560,10 @@ fn play(root: &Path, map: &str, out: &Path, ticks: u32) -> Result<(), Box<dyn st
     eprintln!("{} particle quads ({} particles alive)", particle_quads.len(), hp3_world::particles::live(&mut vm));
     let particle_images = |k: &hp3_assets::loader::ObjKey| loader.image_with_alpha(&loader.set.get(&k.0).ok()?, k.1);
     let particle_draw = particle_renderer.prepare(&renderer, &particle_quads, &particle_images);
+    // HP3_BENCH=<frames>: times the frame with the characters' shadow off and on (see `bench`) before the picture is saved.
+    if let Some(n) = std::env::var("HP3_BENCH").ok().and_then(|v| v.parse::<u32>().ok()) {
+        bench(&renderer, &dynamic, &gpu_scene, &refs, &camera, w, h, n);
+    }
     let rgba = renderer.render_frames_to_rgba(w, h, |color, depth| {
         vec![
             dynamic.draw_full(
@@ -566,6 +580,68 @@ fn play(root: &Path, map: &str, out: &Path, ticks: u32) -> Result<(), Box<dyn st
         ]
     });
     write_png(out, w, h, &rgba)
+}
+
+/// Times `n` frames of the scene and actors with the characters' shadow off and `n` with it on, drawn the way the game draws
+/// a window's frame (`FrameTargets`: the anti-aliasing setting's samples, `HP3_AA`) into a `w` x `h` picture. Each frame is
+/// waited for, so the time is the GPU's; off and on alternate in blocks of ten, so clock changes hit both alike. Prints the
+/// median and the mean of each and what the shadow adds.
+#[allow(clippy::too_many_arguments)]
+fn bench(
+    r: &Renderer,
+    dynamic: &Dynamic,
+    scene: &hp3_render::gpu::GpuScene,
+    refs: &[(&hp3_render::dynamic::GpuMesh, glam::Mat4, hp3_render::dynamic::ActorLight)],
+    camera: &Camera,
+    w: u32,
+    h: u32,
+    n: u32,
+) {
+    use hp3_render::quality;
+    let picture = r.device.create_texture(&hp3_render::wgpu::TextureDescriptor {
+        label: Some("bench"),
+        size: hp3_render::wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: hp3_render::wgpu::TextureDimension::D2,
+        format: r.color_format,
+        usage: hp3_render::wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let color = picture.create_view(&Default::default());
+    let targets = hp3_render::gpu::FrameTargets::new(r, w, h);
+    let target = targets.target(&color);
+    let was = quality::actor_shadows();
+    let frame = |on: bool| {
+        quality::set_actor_shadows(on);
+        let t = std::time::Instant::now();
+        let cmd = dynamic.draw_frame(r, scene, refs, None, camera, &target, w as f32 / h as f32);
+        r.queue.submit([cmd]);
+        let _ = r.device.poll(hp3_render::wgpu::PollType::Wait);
+        t.elapsed().as_secs_f64() * 1000.0
+    };
+    for on in [false, true, false, true] {
+        for _ in 0..5 {
+            frame(on);
+        }
+    }
+    let mut times: [Vec<f64>; 2] = Default::default();
+    for _ in 0..n.div_ceil(10) {
+        for on in [false, true] {
+            for _ in 0..10 {
+                times[on as usize].push(frame(on));
+            }
+        }
+    }
+    quality::set_actor_shadows(was);
+    let stats = |v: &mut Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v.iter().sum::<f64>() / v.len() as f64)
+    };
+    let (off_med, off_mean) = stats(&mut times[0]);
+    let (on_med, on_mean) = stats(&mut times[1]);
+    eprintln!("bench: {}, {w}x{h}, {} samples, {} meshes", r.adapter_info, targets.target(&color).samples(), refs.len());
+    eprintln!("bench: shadow off {off_med:.2} ms median ({off_mean:.2} mean), on {on_med:.2} ms median ({on_mean:.2} mean): the shadow adds {:.2} ms", on_med - off_med);
 }
 
 /// `hp3-view tex <HP3 folder> <package> <object path> <out.png>`: a texture as the engine decodes it (to look at its colours).

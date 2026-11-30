@@ -146,6 +146,11 @@ fn shaded(baked: vec3<f32>, world: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The level's whole shader: the characters' shadow (group 2), the level's own code and the shared last steps.
+pub(crate) fn scene_wgsl() -> String {
+    format!("{}{}{}", crate::shadow::actor_shadow_wgsl(2), SHADER.replace("GLOBALS_FIELDS", crate::fx::GLOBALS_FIELDS), crate::fx::FX_WGSL)
+}
+
 /// How many moving lights the level's surfaces take at once.
 pub const MAX_MOVING_LIGHTS: usize = 4;
 
@@ -368,7 +373,8 @@ impl Renderer {
         for backends in backend_order() {
             let instance = instance_for(backends);
             let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                // WGPU_POWER_PREF=low picks the integrated GPU (closer to a phone's, for timing).
+                power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
                 compatible_surface: None,
                 force_fallback_adapter: false,
             })) {
@@ -393,10 +399,7 @@ impl Renderer {
         // every OpenGL ES adapter offer, and asking for them fails the device.
         let descriptor = wgpu::DeviceDescriptor { label: Some("hp3"), required_limits: adapter.limits(), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| format!("device: {e}"))?;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scene"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}{}{}", crate::shadow::actor_shadow_wgsl(2), SHADER.replace("GLOBALS_FIELDS", crate::fx::GLOBALS_FIELDS), crate::fx::FX_WGSL).into()),
-        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("scene"), source: wgpu::ShaderSource::Wgsl(scene_wgsl().into()) });
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
             entries: &[wgpu::BindGroupLayoutEntry {

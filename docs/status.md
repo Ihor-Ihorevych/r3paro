@@ -246,6 +246,25 @@ Phone performance (POCO F6, OpenGL ES), InsideHub: 30 -> 55 fps. Posed character
 actor lights are looked up through a ground grid. `perf:` lines on Android now include posed KB, upload ms and draw calls;
 `env.flag` in the game folder sets debug switches (`NAME=value` lines).
 
+Characters' shadow cost (2026-11-30, `hp3-view play ... HP3_BENCH=60`, Intel UHD 770 standing in for a phone GPU, 2712x1220,
+MSAA 4x, InsideHub): what the shadow adds to a frame fell from 20-23 ms to 2-3 ms on the low tier (the phone's) and from
+29-40 ms to 7-9 ms on the high tier; the caster pass was never the cost (0.2 ms), the receivers were: every level and character
+pixel ran sixteen compare taps, each with a sine, cosine and root. Now (`shadow::actor_shadow_wgsl`) a pixel is first tested
+against a circle per caster in light space (the caster's posed sphere plus the blur's reach, sent in the uniform): outside them all
+it is lit without touching the map. Uniform reads use fixed indices only (on that GPU a loop over the circles cost eight times
+the same tests written out), the taps are written out with their spiral offsets as numbers, the low tier stops after four rim
+taps that agree, and the map is 16-bit depth (half the bytes a tiled GPU stores and reloads). High tier output is the same as
+before (largest difference 7 of 255, the 16-bit depth); the low tier differs faintly along penumbrae on the characters. Not
+yet measured on the phone. `shadow::tests::receivers_translate_to_gles` checks both receiver shaders translate to GLSL ES 3.0/3.2.
+
+Only characters and enemies cast shadows (2026-11-30): `actor_instances` lets a pawn cast (shadow map and ground patch) only when
+its class is under `HPCharacter` (Harry, Ron, Hermione, students, teachers, Buckbeak, Quidditch players...) or `Creatures` (imps,
+pixies, flying books, Peeves, skeletons, Dementors, firecrabs, salamanders, Bundimuns, the Monster Book, the werewolf, Scabbers),
+or is the player's pawn. Before, every pawn did: the chest/knight/pumpkin/cauldron/topiary spawners, `HPProps` (statues,
+gargoyles, tapestries, suits of armour, Spongify pads, Lapifors mounds, the Snitch, the Whomping Willow), chocolate frogs and the
+camera pawn. Pawns in the caster list: InsideHub 85 -> 22, Ch1CarpeRetractum 38 -> 12, GroundsHub 55 -> 24.
+`HP3_LIST_SUPER=1` with `HP3_LIST_CLASS` in `hp3-run` prints each actor's class chain.
+
 ## Fixes from the 2026-11-07 bug list (written unattended, not yet seen on screen)
 
 - **Beans stuck in a chest** (Adv1Express `HPGenericSpawner1`, a chest on a `BlockingVolume` slab): a bean spawns 10 below the chest, inside the

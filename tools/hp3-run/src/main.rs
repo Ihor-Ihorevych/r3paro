@@ -103,6 +103,16 @@ fn list_class(vm: &mut hp3_script::Vm<'_>) {
             if let Some((lo, hi)) = hp3_world::world(vm).collision.mover(a).map(|m| m.world_bounds()) {
                 info.push_str(&format!(" moverbox {:.0} .. {:.0}", lo, hi));
             }
+            // HP3_LIST_SUPER=1: the actor's class and every class above it.
+            if std::env::var_os("HP3_LIST_SUPER").is_some() {
+                let mut chain = Vec::new();
+                let mut c = vm.db.objects.get(a).class;
+                while let Some(s) = c {
+                    chain.push(vm.db.names.get(vm.db.get(s).name).to_string());
+                    c = vm.db.get(s).super_;
+                }
+                info.push_str(&format!(" classes {}", chain.join(">")));
+            }
             println!("  {name} state {state:?}{info}");
             // Emitter actors: what each emitter shows (its texture object and class).
             if let hp3_script::Value::Array(list) = hp3_world::get(vm, a, "Emitters") {

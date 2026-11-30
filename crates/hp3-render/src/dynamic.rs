@@ -110,6 +110,11 @@ fn rim(n: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
 }
 "#;
 
+/// The actors' whole shader: the characters' shadow (group 3), the camera's block and helpers, and the actors' own code.
+pub(crate) fn dynamic_wgsl() -> String {
+    format!("{}{}{}", crate::shadow::actor_shadow_wgsl(3), crate::fx::globals_wgsl(), SHADER)
+}
+
 /// Stride of one model matrix in the instance buffer (uniform offsets must be 256-aligned).
 const STRIDE: u64 = 768;
 
@@ -194,6 +199,55 @@ struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 }
 "#;
 
+/// Floats in the characters' shadow uniform (`shadow::ACTOR_UNIFORM_BYTES`).
+const ACTOR_UNIFORM_FLOATS: usize = crate::shadow::ACTOR_UNIFORM_BYTES as usize / 4;
+
+/// Where the casters lie as the light sees them, for the receivers' quick test: one circle per caster drawn into the map, in
+/// the first map's clip units (`first`, an orthographic matrix `half` units wide each way), each as [x, y, radius squared, 0],
+/// and first a circle around them all. A circle is the caster's sphere (around its pose) widened by `reach` units, the
+/// farthest a shadow's blur spreads past its outline. More casters than the uniform holds are merged, the pair whose joint
+/// circle is smallest first. No casters: an empty list and a circle no point is in.
+fn caster_circles(cfg: &ActorShadowCfg, meshes: &[(&GpuMesh, Mat4, ActorLight)], first: &Mat4, half: f32, reach: f32) -> ([f32; 4], Vec<[f32; 4]>) {
+    let mut circles: Vec<(glam::Vec2, f32)> = cfg
+        .casters
+        .iter()
+        .filter_map(|&i| meshes.get(i))
+        .filter(|(_, _, light)| light.fade <= 0.0)
+        .map(|(mesh, world, _)| {
+            let (centre, radius) = mesh.world_sphere(*world);
+            (first.project_point3(centre).truncate(), (radius + reach) / half)
+        })
+        .collect();
+    // The circle holding two circles.
+    let join = |a: (glam::Vec2, f32), b: (glam::Vec2, f32)| {
+        let d = a.0.distance(b.0);
+        if d + b.1 <= a.1 {
+            a
+        } else if d + a.1 <= b.1 {
+            b
+        } else {
+            let r = (d + a.1 + b.1) * 0.5;
+            (a.0 + (b.0 - a.0) * ((r - a.1) / d.max(1e-6)), r)
+        }
+    };
+    let all = circles.iter().copied().reduce(join).map_or([0.0; 4], |(c, r)| [c.x, c.y, r * r, 0.0]);
+    while circles.len() > crate::shadow::MAX_CASTER_CIRCLES {
+        let mut best = (0, 1, f32::MAX);
+        for i in 0..circles.len() {
+            for j in i + 1..circles.len() {
+                let r = join(circles[i], circles[j]).1;
+                if r < best.2 {
+                    best = (i, j, r);
+                }
+            }
+        }
+        let merged = join(circles[best.0], circles[best.1]);
+        circles.swap_remove(best.1);
+        circles[best.0] = merged;
+    }
+    (all, circles.into_iter().map(|(c, r)| [c.x, c.y, r * r, 0.0]).collect())
+}
+
 /// Bytes of one shadow in the instance buffer: centre and opacity, then the two axes.
 const SHADOW_BYTES: u64 = 48;
 const SHADOW_CAPACITY: u64 = 256;
@@ -244,6 +298,19 @@ pub struct GpuMesh {
     pub bounds_centre: glam::Vec3,
     /// Half the diagonal of the mesh's bounding box, in its own space.
     pub bounds_radius: f32,
+    /// The middle and half diagonal of the box around the latest pose (`write_points`), in the mesh's own space: an arm
+    /// raised to cast reaches out of the box of the mesh as built.
+    posed_bounds: std::cell::Cell<Option<(glam::Vec3, f32)>>,
+}
+
+impl GpuMesh {
+    /// A sphere holding the mesh as drawn at `world` (actor space to world): around its latest pose when it has one.
+    fn world_sphere(&self, world: Mat4) -> (glam::Vec3, f32) {
+        let m = world * self.local;
+        let scale = m.x_axis.truncate().length().max(m.y_axis.truncate().length()).max(m.z_axis.truncate().length());
+        let (centre, radius) = self.posed_bounds.get().unwrap_or((self.bounds_centre, self.bounds_radius));
+        (m.transform_point3(centre), radius * scale)
+    }
 }
 
 /// The actors' pipelines for one sample count.
@@ -381,10 +448,7 @@ struct PosedRing {
 impl Dynamic {
     pub fn new(r: &Renderer) -> Dynamic {
         let d = &r.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("dynamic"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}{}{}", crate::shadow::actor_shadow_wgsl(3), crate::fx::globals_wgsl(), SHADER).into()),
-        });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("dynamic"), source: wgpu::ShaderSource::Wgsl(dynamic_wgsl().into()) });
         let model_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("model"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -443,7 +507,7 @@ impl Dynamic {
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             // Pushed away from the light a little, so a surface does not shadow itself by rounding.
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
+                format: crate::shadow::ACTOR_SHADOW_FORMAT,
                 depth_write_enabled: true,
                 depth_compare: wgpu::CompareFunction::Less,
                 stencil: Default::default(),
@@ -514,8 +578,9 @@ impl Dynamic {
     }
 
     /// The light's matrix for the characters' map, its uniform for the world shader and the depth range: an orthographic
-    /// box around `cfg.center` looking along the light, its centre snapped to whole texels so the shadow does not crawl.
-    fn actor_shadow_light(&self, r: &Renderer, cfg: &ActorShadowCfg) -> (Vec<Mat4>, [f32; 64]) {
+    /// box around `cfg.center` looking along the light, its centre snapped to whole texels so the shadow does not crawl. The
+    /// uniform ends with the casters' circles (see `caster_circles`).
+    fn actor_shadow_light(&self, r: &Renderer, cfg: &ActorShadowCfg, meshes: &[(&GpuMesh, Mat4, ActorLight)]) -> (Vec<Mat4>, [f32; ACTOR_UNIFORM_FLOATS]) {
         let size = r.shadow_maps().actor_size as f32;
         let base = actor_shadow_range();
         // The low tier is one map of the base width; the high tier nests three, each four times as wide as the one before.
@@ -526,7 +591,7 @@ impl Dynamic {
         let up = if dir.z.abs() > 0.95 { glam::Vec3::Y } else { glam::Vec3::Z };
         let view = Mat4::look_to_lh(glam::Vec3::ZERO, dir, up);
         let c = view.transform_point3(cfg.center);
-        let mut u = [0.0f32; 64];
+        let mut u = [0.0f32; ACTOR_UNIFORM_FLOATS];
         let mut matrices = Vec::new();
         let (mut widths, mut ranges) = ([0.0f32; 4], [1.0f32; 4]);
         for (i, &half) in halves.iter().enumerate() {
@@ -542,10 +607,22 @@ impl Dynamic {
             matrices.push(vp);
         }
         let to_light = -dir;
+        // How far past a caster's outline a receiver can still be shaded, in units: the widest blur (18 texels), the push off the
+        // surface (up to 3 texels) and the sampler's own 2x2, with room to spare (28 in all), in the texels of the coarsest map in use.
+        let reach = 28.0 * 2.0 * halves[halves.len() - 1] / size;
+        let (all, circles) = caster_circles(cfg, meshes, &matrices[0], halves[0], reach);
+        if std::env::var_os("HP3_SHADOW_DEBUG").is_some() {
+            eprintln!("shadow circles (first map's clip units, radius): all {:?}, each {:?}", (all[0], all[1], all[2].sqrt()), circles.iter().map(|c| (c[0], c[1], c[2].sqrt())).collect::<Vec<_>>());
+        }
         u[48..52].copy_from_slice(&[cfg.strength.clamp(0.0, 1.0), 1.0 / size, 0.6, count as f32]);
-        u[52..56].copy_from_slice(&[to_light.x, to_light.y, to_light.z, 0.0]);
+        let early_stop = if crate::quality::high_shadows() { 0.0 } else { 1.0 };
+        u[52..56].copy_from_slice(&[to_light.x, to_light.y, to_light.z, early_stop]);
         u[56..60].copy_from_slice(&widths);
         u[60..64].copy_from_slice(&ranges);
+        u[64..68].copy_from_slice(&all);
+        for (k, circle) in circles.iter().enumerate() {
+            u[68 + k * 4..72 + k * 4].copy_from_slice(circle);
+        }
         (matrices, u)
     }
 
@@ -643,11 +720,13 @@ impl Dynamic {
         }
         let bounds_centre = if lo.x <= hi.x { (lo + hi) * 0.5 } else { glam::Vec3::ZERO };
         let bounds_radius = if lo.x <= hi.x { (hi - lo).length() * 0.5 } else { 0.0 };
-        GpuMesh { draws, local: geom.local, bounds_centre, bounds_radius }
+        GpuMesh { draws, local: geom.local, bounds_centre, bounds_radius, posed_bounds: std::cell::Cell::new(None) }
     }
 
     /// Moves an uploaded skeletal mesh's vertices to posed `points` (indexed like the mesh's points), from the next draw on.
     pub fn write_points(&self, _r: &Renderer, mesh: &GpuMesh, geom: &MeshGeom, points: &[glam::Vec3]) {
+        let (lo, hi) = points.iter().fold((glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        mesh.posed_bounds.set((lo.x <= hi.x).then(|| ((lo + hi) * 0.5, (hi - lo).length() * 0.5)));
         let normals = crate::meshes::point_normals(geom, points);
         for d in &mesh.draws {
             let Some(b) = geom.batches.get(d.batch) else { continue };
@@ -827,7 +906,7 @@ impl Dynamic {
         let maps = r.shadow_maps();
         let cfg = self.actor_shadow.borrow().clone().filter(|c| crate::quality::actor_shadows() && c.strength > 0.0 && c.casters.iter().any(|&i| i < meshes.len()));
         let light_vp = cfg.as_ref().map(|c| {
-            let (vp, uniform) = self.actor_shadow_light(r, c);
+            let (vp, uniform) = self.actor_shadow_light(r, c, meshes);
             r.queue.write_buffer(&maps.actor_uniform, 0, bytemuck::cast_slice(&uniform));
             for (i, m) in vp.iter().enumerate() {
                 r.queue.write_buffer(&self.caster_buffer, i as u64 * 256, bytemuck::cast_slice(&m.to_cols_array()));

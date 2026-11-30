@@ -14,3 +14,7 @@ glam = { version = "0.30", features = ["bytemuck"] }
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.4"
 log.workspace = true
+
+[dev-dependencies]
+# The shader translator wgpu uses, to check the shaders still translate for OpenGL ES (phones, WebGL2).
+naga = { version = "26", features = ["wgsl-in", "glsl-out"] }
