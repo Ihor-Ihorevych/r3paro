@@ -90,7 +90,15 @@ impl Presenter {
         height: u32,
     ) -> Option<Presenter> {
         // A surface that cannot be copied into (OpenGL's) gets frames drawn into it instead, as does one whose format is not the frames'.
-        let can_copy = caps.usages.contains(wgpu::TextureUsages::COPY_DST) && format == surface_format;
+        // The finished frame gets to the swap chain's image by a copy or by a full-screen draw. On a phone's tiled GPU the
+        // draw is the cheap one (one more small pass, and the display's images need not be copy targets); `HP3_PRESENT=copy`
+        // or `draw` picks by hand.
+        let draw = match std::env::var("HP3_PRESENT").as_deref() {
+            Ok("copy") => false,
+            Ok("draw") => true,
+            _ => cfg!(target_os = "android"),
+        };
+        let can_copy = !draw && caps.usages.contains(wgpu::TextureUsages::COPY_DST) && format == surface_format;
         let alpha_mode = caps.alpha_modes[0];
         #[cfg(not(target_os = "emscripten"))]
         let (tx, rx) = mpsc::channel();
@@ -356,6 +364,9 @@ struct Adjust {
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    /// What `params` holds now, and the bind group of each off-screen image drawn so far: both are made once, not per frame.
+    written: std::cell::RefCell<Option<Vec<u8>>>,
+    binds: std::cell::RefCell<Vec<(wgpu::Texture, wgpu::BindGroup)>>,
 }
 
 const ADJUST_SHADER: &str = "
@@ -445,18 +456,34 @@ impl Adjust {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor { label: Some("adjust"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Adjust { pipeline, layout, params, sampler }
+        Adjust { pipeline, layout, params, sampler, written: Default::default(), binds: Default::default() }
     }
 
     fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, image: &wgpu::Texture, target: &wgpu::Texture, look: [f32; 3], fxaa: bool, encode: bool) {
         let bytes: Vec<u8> = [look[0], look[1], look[2], if fxaa { 1.0f32 } else { 0.0 }, if encode { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
-        queue.write_buffer(&self.params, 0, &bytes);
-        let view = image.create_view(&Default::default());
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("adjust"),
-            layout: &self.layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: self.params.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) }],
-        });
+        if self.written.borrow().as_deref() != Some(&bytes[..]) {
+            queue.write_buffer(&self.params, 0, &bytes);
+            *self.written.borrow_mut() = Some(bytes);
+        }
+        let mut binds = self.binds.borrow_mut();
+        let at = match binds.iter().position(|(t, _)| t == image) {
+            Some(at) => at,
+            None => {
+                // New images come with a new window size: the old ones' groups go.
+                if binds.len() >= 4 {
+                    binds.clear();
+                }
+                let view = image.create_view(&Default::default());
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("adjust"),
+                    layout: &self.layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }, wgpu::BindGroupEntry { binding: 1, resource: self.params.as_entire_binding() }, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) }],
+                });
+                binds.push((image.clone(), bind));
+                binds.len() - 1
+            }
+        };
+        let bind = &binds[at].1;
         let target_view = target.create_view(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("adjust"),
@@ -466,7 +493,7 @@ impl Adjust {
             occlusion_query_set: None,
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 }

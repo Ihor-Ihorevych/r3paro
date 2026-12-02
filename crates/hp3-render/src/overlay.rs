@@ -60,6 +60,7 @@ struct V {
 pub struct Overlay {
     pipelines: HashMap<Blend, wgpu::RenderPipeline>,
     screen: wgpu::Buffer,
+    screen_size: std::cell::Cell<(u32, u32)>,
     screen_bg: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -157,7 +158,7 @@ impl Overlay {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        Overlay { pipelines, screen, screen_bg, texture_layout, sampler, textures: RefCell::new(HashMap::new()) }
+        Overlay { pipelines, screen, screen_size: std::cell::Cell::new((0, 0)), screen_bg, texture_layout, sampler, textures: RefCell::new(HashMap::new()) }
     }
 
     fn bind(&self, r: &Renderer, key: &Option<ObjKey>, images: &dyn Fn(&ObjKey) -> Option<Rc<Image>>) -> Rc<wgpu::BindGroup> {
@@ -191,7 +192,10 @@ impl Overlay {
         width: u32,
         height: u32,
     ) -> wgpu::CommandBuffer {
-        r.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+        // Written only when the size changes: a buffer rewritten every frame makes each frame wait for the one before
+        if self.screen_size.replace((width, height)) != (width, height) {
+            r.queue.write_buffer(&self.screen, 0, bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]));
+        }
         let mut verts: Vec<V> = Vec::with_capacity(quads.len() * 6);
         for q in quads {
             let [x, y, w, h] = q.rect;

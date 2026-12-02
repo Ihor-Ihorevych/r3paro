@@ -162,6 +162,8 @@ Environment variables (set them before starting, e.g. `$env:HP3_FPS = 0` in Powe
 | `HP3_HIT_LOG=1` | prints what blocks a character (for collision bugs) |
 | `HP3_UNLIT=1` | lighting off |
 | `HP3_BACKEND=<api>` | graphics API: `auto` (default: Vulkan, then DX12 on Windows, then OpenGL), `vulkan`, `gl` (OpenGL; OpenGL ES 3 on a phone), `dx12`, `metal`. The Android launcher sets it from its Renderer choice |
+| `HP3_RINGS=0` | rewrite the per-frame buffers (camera, actors' transforms, shadow uniforms) in place instead of in three buffers used in turn: the way before, to compare speeds on a phone |
+| `HP3_PRESENT=<way>` | how a finished frame gets into the display's image: `copy` (default on a PC) or `draw` (default on Android: one small pass, cheaper on a tiled GPU) |
 | `HP3_PROFILE=1` | frame timing |
 
 `docs/` lists the rest. Headless tools for development (`hp3-run`, `hp3-view`, `hp3-pkg`) are below.

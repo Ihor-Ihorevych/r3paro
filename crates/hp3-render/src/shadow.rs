@@ -188,7 +188,6 @@ pub const MAX_CASTER_CIRCLES: usize = 8;
 pub struct ShadowMaps {
     /// Group 2 of the world pipelines: the cube maps and their comparison sampler.
     pub layout: wgpu::BindGroupLayout,
-    pub bind: wgpu::BindGroup,
     /// One view per face, `MAX_SHADOW_LIGHTS * 6` of them.
     faces: Vec<wgpu::TextureView>,
     face_buffers: Vec<wgpu::Buffer>,
@@ -201,7 +200,10 @@ pub struct ShadowMaps {
     /// Rendered by `Dynamic` (which owns the skinned vertices), sampled by the world shader at group 2 binding 3, with the
     /// light's matrix and settings in the uniform at binding 4 (`ACTOR_UNIFORM_BYTES`; strength 0 means no shadow this frame).
     pub actor_layers: Vec<wgpu::TextureView>,
-    pub actor_uniform: wgpu::Buffer,
+    /// One uniform and one bind group of the maps per ring slot (`crate::gpu::next_slot`): the uniform is rewritten every frame.
+    actor_uniforms: Vec<wgpu::Buffer>,
+    binds: Vec<wgpu::BindGroup>,
+    slot: std::cell::Cell<usize>,
     pub actor_size: u32,
 }
 
@@ -271,11 +273,15 @@ impl ShadowMaps {
         let actor_layers: Vec<wgpu::TextureView> = (0..ACTOR_LAYERS)
             .map(|layer| actor_tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() }))
             .collect();
-        let actor_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("character shadow"),
-            contents: &[0u8; ACTOR_UNIFORM_BYTES as usize],
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let actor_uniforms: Vec<wgpu::Buffer> = (0..crate::gpu::RING)
+            .map(|_| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("character shadow"),
+                    contents: &[0u8; ACTOR_UNIFORM_BYTES as usize],
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                })
+            })
+            .collect();
         let mut cubes = Vec::new();
         let mut cube_views = Vec::new();
         let mut faces = Vec::new();
@@ -307,17 +313,22 @@ impl ShadowMaps {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow maps"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&cube_views[0]) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&cube_views[1]) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&actor_array) },
-                wgpu::BindGroupEntry { binding: 4, resource: actor_uniform.as_entire_binding() },
-            ],
-        });
+        let binds: Vec<wgpu::BindGroup> = actor_uniforms
+            .iter()
+            .map(|actor_uniform| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow maps"),
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&cube_views[0]) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&cube_views[1]) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&actor_array) },
+                        wgpu::BindGroupEntry { binding: 4, resource: actor_uniform.as_entire_binding() },
+                    ],
+                })
+            })
+            .collect();
         let face_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow face"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -366,7 +377,19 @@ impl ShadowMaps {
             multiview: None,
             cache: None,
         });
-        ShadowMaps { layout, bind, faces, face_buffers, face_binds, pipeline, made: RefCell::new([None; MAX_SHADOW_LIGHTS]), enabled, actor_layers, actor_uniform, actor_size }
+        ShadowMaps { layout, binds, slot: std::cell::Cell::new(0), faces, face_buffers, face_binds, pipeline, made: RefCell::new([None; MAX_SHADOW_LIGHTS]), enabled, actor_layers, actor_uniforms, actor_size }
+    }
+
+    /// The maps' bind group, with the characters' shadow uniform last written (`write_actor_uniform`).
+    pub fn bind(&self) -> &wgpu::BindGroup {
+        &self.binds[self.slot.get()]
+    }
+
+    /// This frame's uniform of the characters' shadow (`ACTOR_UNIFORM_BYTES`); `bind` is the group that reads it from now on.
+    pub fn write_actor_uniform(&self, queue: &wgpu::Queue, data: &[u8]) {
+        let slot = crate::gpu::next_slot(self.slot.get());
+        self.slot.set(slot);
+        queue.write_buffer(&self.actor_uniforms[slot], 0, data);
     }
 
     /// Makes the cube maps of `lights` (the lights that have a slot, in slot order) from `geom`, unless a slot's map is already

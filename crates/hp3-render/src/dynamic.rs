@@ -421,15 +421,20 @@ pub struct Dynamic {
     /// The same for four samples a pixel, made the first time MSAA is used.
     msaa_pipes: std::cell::OnceCell<DynPipes>,
     model_layout: wgpu::BindGroupLayout,
-    instances: RefCell<(wgpu::Buffer, wgpu::BindGroup, u64)>,
+    /// The meshes' transforms and lights of a frame: one buffer (with its bind group and its capacity in meshes) per ring
+    /// slot (`crate::gpu::next_slot`), and the slot of the frame being drawn.
+    instances: RefCell<(Vec<(wgpu::Buffer, wgpu::BindGroup, u64)>, usize)>,
     images: RefCell<HashMap<ObjKey, wgpu::TextureView>>,
     posed: RefCell<PosedRing>,
-    shadow_buffer: wgpu::Buffer,
+    /// The blob shadows of a frame, a buffer per ring slot, and the slot last written.
+    shadow_buffers: Vec<wgpu::Buffer>,
+    shadow_slot: std::cell::Cell<usize>,
     shadow_count: std::cell::Cell<u32>,
     /// The characters' shadow map: its depth pipeline, the light matrix it reads and this frame's settings.
     caster_pipeline: wgpu::RenderPipeline,
-    caster_buffer: wgpu::Buffer,
-    caster_bind: wgpu::BindGroup,
+    /// The light matrices of the shadow's maps, a buffer and its bind group per ring slot, and the slot last written.
+    casters: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    caster_slot: std::cell::Cell<usize>,
     actor_shadow: RefCell<Option<ActorShadowCfg>>,
     /// The light direction and darkness the shadow has glided to so far.
     actor_shadow_smooth: RefCell<Option<(glam::Vec3, f32)>>,
@@ -474,7 +479,9 @@ impl Dynamic {
         let blob_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("blob shadow"), bind_group_layouts: &[r.globals_layout()], push_constant_ranges: &[] });
         let source = DynSource { layout, shader, blob_layout, blob_shader, format: r.color_format };
         let pipes = source.pipes(d, 1);
-        let shadow_buffer = d.create_buffer(&wgpu::BufferDescriptor { label: Some("blob shadows"), size: SHADOW_CAPACITY * SHADOW_BYTES, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let shadow_buffers = (0..crate::gpu::RING)
+            .map(|_| d.create_buffer(&wgpu::BufferDescriptor { label: Some("blob shadows"), size: SHADOW_CAPACITY * SHADOW_BYTES, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
+            .collect();
         let caster_shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("character shadow"), source: wgpu::ShaderSource::Wgsl(CASTER_SHADER.into()) });
         let caster_light_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("character shadow light"),
@@ -517,26 +524,37 @@ impl Dynamic {
             multiview: None,
             cache: None,
         });
-        let caster_buffer = d.create_buffer(&wgpu::BufferDescriptor { label: Some("character shadow light"), size: 256 * crate::shadow::ACTOR_LAYERS as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-        let caster_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &caster_light_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &caster_buffer, offset: 0, size: wgpu::BufferSize::new(64) }) }],
-        });
-        let (buffer, bind) = Self::instance_buffer(r, &model_layout, 256);
+        let casters = (0..crate::gpu::RING)
+            .map(|_| {
+                let caster_buffer = d.create_buffer(&wgpu::BufferDescriptor { label: Some("character shadow light"), size: 256 * crate::shadow::ACTOR_LAYERS as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                let caster_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &caster_light_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &caster_buffer, offset: 0, size: wgpu::BufferSize::new(64) }) }],
+                });
+                (caster_buffer, caster_bind)
+            })
+            .collect();
+        let instances = (0..crate::gpu::RING)
+            .map(|_| {
+                let (buffer, bind) = Self::instance_buffer(r, &model_layout, 256);
+                (buffer, bind, 256)
+            })
+            .collect();
         Dynamic {
             source,
             pipes,
             msaa_pipes: std::cell::OnceCell::new(),
             model_layout,
-            instances: RefCell::new((buffer, bind, 256)),
+            instances: RefCell::new((instances, 0)),
             images: RefCell::new(HashMap::new()),
             posed: RefCell::default(),
-            shadow_buffer,
+            shadow_buffers,
+            shadow_slot: std::cell::Cell::new(0),
             shadow_count: std::cell::Cell::new(0),
             caster_pipeline,
-            caster_buffer,
-            caster_bind,
+            casters,
+            caster_slot: std::cell::Cell::new(0),
             actor_shadow: RefCell::new(None),
             actor_shadow_smooth: RefCell::new(None),
         }
@@ -644,7 +662,9 @@ impl Dynamic {
             data.extend_from_slice(&[s.center.x, s.center.y, s.center.z, s.opacity, s.axis_u.x, s.axis_u.y, s.axis_u.z, 0.0, s.axis_v.x, s.axis_v.y, s.axis_v.z, 0.0]);
         }
         if n > 0 {
-            r.queue.write_buffer(&self.shadow_buffer, 0, bytemuck::cast_slice(&data));
+            let slot = crate::gpu::next_slot(self.shadow_slot.get());
+            self.shadow_slot.set(slot);
+            r.queue.write_buffer(&self.shadow_buffers[slot], 0, bytemuck::cast_slice(&data));
         }
         self.shadow_count.set(n as u32);
     }
@@ -842,7 +862,10 @@ impl Dynamic {
         let soft = particles.is_some() && target.depth_readable && crate::quality::soft_particles();
         let (posed_buffer, posed_parts) = self.upload_posed(r, meshes);
         {
-            let mut inst = self.instances.borrow_mut();
+            let mut ring = self.instances.borrow_mut();
+            ring.1 = crate::gpu::next_slot(ring.1);
+            let slot = ring.1;
+            let inst = &mut ring.0[slot];
             if (meshes.len() as u64) > inst.2 {
                 let cap = (meshes.len() as u64).next_power_of_two();
                 let (b, g) = Self::instance_buffer(r, &self.model_layout, cap);
@@ -871,11 +894,12 @@ impl Dynamic {
                 r.queue.write_buffer(&inst.0, 0, &data);
             }
         }
-        let inst = self.instances.borrow();
+        let ring = self.instances.borrow();
+        let inst = &ring.0[ring.1];
         let sections = |pass: &mut wgpu::RenderPass<'_>, kinds: &[(MaterialBlend, &wgpu::RenderPipeline)]| {
             for &(blend, pipeline) in kinds {
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(3, &r.shadow_maps().bind, &[]);
+                pass.set_bind_group(3, r.shadow_maps().bind(), &[]);
                 for (i, (mesh, _, light)) in meshes.iter().enumerate() {
                     pass.set_bind_group(2, &inst.1, &[(i as u64 * STRIDE) as u32]);
                     // A faded actor (a wall under Lumos) is all blended: its sections go with the alpha ones.
@@ -907,14 +931,16 @@ impl Dynamic {
         let cfg = self.actor_shadow.borrow().clone().filter(|c| crate::quality::actor_shadows() && c.strength > 0.0 && c.casters.iter().any(|&i| i < meshes.len()));
         let light_vp = cfg.as_ref().map(|c| {
             let (vp, uniform) = self.actor_shadow_light(r, c, meshes);
-            r.queue.write_buffer(&maps.actor_uniform, 0, bytemuck::cast_slice(&uniform));
+            maps.write_actor_uniform(&r.queue, bytemuck::cast_slice(&uniform));
+            let slot = crate::gpu::next_slot(self.caster_slot.get());
+            self.caster_slot.set(slot);
             for (i, m) in vp.iter().enumerate() {
-                r.queue.write_buffer(&self.caster_buffer, i as u64 * 256, bytemuck::cast_slice(&m.to_cols_array()));
+                r.queue.write_buffer(&self.casters[slot].0, i as u64 * 256, bytemuck::cast_slice(&m.to_cols_array()));
             }
             vp
         });
         if light_vp.is_none() {
-            r.queue.write_buffer(&maps.actor_uniform, 0, bytemuck::cast_slice(&[0.0f32; 64]));
+            maps.write_actor_uniform(&r.queue, bytemuck::cast_slice(&[0.0f32; 64]));
         }
         let casters = |enc: &mut wgpu::CommandEncoder| {
             let Some(cfg) = cfg.as_ref().filter(|_| light_vp.is_some()) else { return };
@@ -932,7 +958,7 @@ impl Dynamic {
                 occlusion_query_set: None,
             });
             pass.set_pipeline(&self.caster_pipeline);
-            pass.set_bind_group(0, &self.caster_bind, &[(cascade * 256) as u32]);
+            pass.set_bind_group(0, &self.casters[self.caster_slot.get()].1, &[(cascade * 256) as u32]);
             for &i in &cfg.casters {
                 let Some((mesh, _, light)) = meshes.get(i) else { continue };
                 if light.fade > 0.0 {
@@ -968,7 +994,7 @@ impl Dynamic {
             |pass, samples| {
                 if self.shadow_count.get() > 0 {
                     pass.set_pipeline(&pipes.blob);
-                    pass.set_vertex_buffer(0, self.shadow_buffer.slice(..));
+                    pass.set_vertex_buffer(0, self.shadow_buffers[self.shadow_slot.get()].slice(..));
                     pass.draw(0..4, 0..self.shadow_count.get());
                 }
                 sections(pass, &[(MaterialBlend::Alpha, &pipes.alpha), (MaterialBlend::Additive, &pipes.additive)]);

@@ -604,17 +604,7 @@ impl Renderer {
     /// Uploads a scene's textures and geometry.
     pub fn upload_scene(&self, scene: &Scene) -> GpuScene {
         let d = &self.device;
-        let globals = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: (GLOBALS_FLOATS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.globals_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
-        });
+        let globals = UniformRing::new(d, &self.globals_layout, "globals", (GLOBALS_FLOATS * 4) as u64);
         let white = self.upload(1, 1, &[200, 200, 200, 255]);
         let mut views = HashMap::new();
         for (k, img) in &scene.images {
@@ -663,22 +653,11 @@ impl Renderer {
             let fluid = batch.fluid.map(|(actor, at)| (actor, at, batch.vertices.clone()));
             draws.push(Draw { bind, vertices, indices, count: batch.indices.len() as u32, pass, sky: batch.sky, pan, fluid, fluid_shift: std::cell::Cell::new([0.0; 3]), batch: batch_index, second: batch.switched.is_some().then(|| (second.cloned(), batch.vertices.clone())) });
         }
-        // A second camera for the sky zone's view.
-        let sky_globals = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky globals"),
-            size: (GLOBALS_FLOATS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sky_globals_bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.globals_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: sky_globals.as_entire_binding() }],
-        });
+        let sky_globals = UniformRing::new(d, &self.globals_layout, "sky globals", (GLOBALS_FLOATS * 4) as u64);
         let id = self.scene_count.get() + 1;
         self.scene_count.set(id);
         let shadow_geom = crate::shadow::ShadowGeom::new(&self.device, &shadow_positions, &shadow_indices);
-        GpuScene { globals, globals_bg, draws, sky: scene.sky, sky_globals, sky_globals_bg, shadow_geom, id, views }
+        GpuScene { globals, draws, sky: scene.sky, sky_globals, shadow_geom, id, views }
     }
 
     /// Gives the draws made from scene batch `batch` (one whose material can be switched, `Batch::switched`) another texture
@@ -835,7 +814,7 @@ impl Renderer {
             count += 1;
         }
         globals[23] = count as f32;
-        self.queue.write_buffer(&scene.globals, 0, bytemuck::cast_slice(&globals));
+        let globals_bg = scene.globals.write(&self.queue, bytemuck::cast_slice(&globals));
         let mut enc = self.device.create_command_encoder(&Default::default());
         if let Some(geom) = scene.shadow_geom.as_ref().filter(|_| !shadowed.is_empty()) {
             self.shadows.render(&self.queue, &mut enc, geom, scene.id, &shadowed);
@@ -874,17 +853,16 @@ impl Renderer {
                 let sky_camera = Camera { position: sky, ..*camera };
                 let mut sky_globals = [0.0f32; GLOBALS_FLOATS];
                 crate::fx::Shared { view_proj: sky_camera.view_proj(aspect), fog: None, eye: sky, far: 65536.0, sky: true, msaa: target.samples() > 1 }.write(&mut sky_globals);
-                self.queue.write_buffer(&scene.sky_globals, 0, bytemuck::cast_slice(&sky_globals));
-                pass.set_bind_group(0, &scene.sky_globals_bg, &[]);
+                pass.set_bind_group(0, scene.sky_globals.write(&self.queue, bytemuck::cast_slice(&sky_globals)), &[]);
                 self.draw_batches(&mut pass, pipes, scene, true, 0..3);
             }
-            pass.set_bind_group(0, &scene.globals_bg, &[]);
+            pass.set_bind_group(0, globals_bg, &[]);
             self.draw_batches(&mut pass, pipes, scene, false, 0..2);
             opaque(&mut pass, samples);
             self.draw_batches(&mut pass, pipes, scene, false, 2..3);
             blended(&mut pass, samples);
         }
-        after(&mut enc, &scene.globals_bg);
+        after(&mut enc, globals_bg);
         enc.finish()
     }
 
@@ -898,7 +876,7 @@ impl Renderer {
                 _ => &pipes.alpha,
             });
             // Group 2 is set here, not once: actors drawn between the passes bind their own.
-            pass.set_bind_group(2, &self.shadows.bind, &[]);
+            pass.set_bind_group(2, self.shadows.bind(), &[]);
             for d in scene.draws.iter().filter(|d| d.pass == which && d.sky == sky) {
                 pass.set_bind_group(1, &d.bind, &[]);
                 pass.set_vertex_buffer(0, d.vertices.slice(..));
@@ -1031,14 +1009,52 @@ struct Draw {
     second: Option<(Option<wgpu::TextureView>, Vec<Vertex>)>,
 }
 
+/// How many buffers a thing rewritten every frame is spread over (`next_slot`): 3, or 1 with `HP3_RINGS=0` (rewritten in
+/// place, as before, to compare speeds).
+pub(crate) const RING: usize = 3;
+
+/// The slot after `slot` in a ring of `RING` buffers. A buffer rewritten in place every frame is one the GPU is still
+/// reading for the frame before, so the new frame's write has to wait for that frame's drawing (a tiled GPU cannot start
+/// on the new frame's geometry meanwhile); with three used in turn the write goes to one that was last read three frames ago.
+pub(crate) fn next_slot(slot: usize) -> usize {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("HP3_RINGS").map_or(true, |v| v != "0")) { (slot + 1) % RING } else { 0 }
+}
+
+/// A uniform rewritten every frame: `RING` buffers with a bind group each, written in turn.
+pub(crate) struct UniformRing {
+    slots: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+    at: std::cell::Cell<usize>,
+}
+
+impl UniformRing {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, label: &str, size: u64) -> UniformRing {
+        let slots = (0..RING)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() }] });
+                (buffer, bind)
+            })
+            .collect();
+        UniformRing { slots, at: std::cell::Cell::new(0) }
+    }
+
+    /// Writes `data` into the next buffer and returns the bind group that reads it.
+    fn write(&self, queue: &wgpu::Queue, data: &[u8]) -> &wgpu::BindGroup {
+        let slot = next_slot(self.at.get());
+        self.at.set(slot);
+        queue.write_buffer(&self.slots[slot].0, 0, data);
+        &self.slots[slot].1
+    }
+}
+
 /// A scene uploaded to the GPU.
 pub struct GpuScene {
-    globals: wgpu::Buffer,
-    globals_bg: wgpu::BindGroup,
+    globals: UniformRing,
     draws: Vec<Draw>,
     sky: Option<glam::Vec3>,
-    sky_globals: wgpu::Buffer,
-    sky_globals_bg: wgpu::BindGroup,
+    /// A second camera for the sky zone's view.
+    sky_globals: UniformRing,
     /// What the moving lights' shadows are made from (none for a scene without opaque geometry).
     shadow_geom: Option<crate::shadow::ShadowGeom>,
     id: u64,
