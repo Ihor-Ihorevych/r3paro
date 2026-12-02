@@ -899,7 +899,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                 Event::KeyDown { scancode: Some(Scancode::F1), repeat: false, .. } => free_camera = !free_camera,
                 Event::KeyDown { scancode: Some(sc), repeat: false, .. } if !free_camera => {
                     if let Some(k) = key_name(sc) {
-                        if cfg!(target_os = "android") && std::path::Path::new("/sdcard/FlipendoHP3/keys.flag").exists() {
+                        if cfg!(target_os = "android") && std::env::var_os("HP3_KEYS_LOG").is_some() {
                             eprintln!("key down {sc:?} -> {k}");
                         }
                         hp3_world::world(&mut vm).input.key_down(&k);
@@ -924,7 +924,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                         }
                     }
                     if let Some(k) = key_name(sc) {
-                        if cfg!(target_os = "android") && std::path::Path::new("/sdcard/FlipendoHP3/keys.flag").exists() {
+                        if cfg!(target_os = "android") && std::env::var_os("HP3_KEYS_LOG").is_some() {
                             eprintln!("key up {sc:?} -> {k}");
                         }
                         hp3_world::world(&mut vm).input.key_up(&k);

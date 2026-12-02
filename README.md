@@ -113,10 +113,12 @@ controls and settings. You need Android 10 or newer, 64-bit, and about 1 GB free
 1. Install the APK from Flipendo's [Releases](https://github.com/Ihor-Ihorevych/flipendo-droid/releases). The app has no
    game data (steps 2 and 3 follow).
 2. Put the game's folder on the phone: copy your `HP3` folder (the one from step 1 above, or the data zip of the release)
-   to the phone's internal storage, for example as **FlipendoHP3**. Keep the `System`, `Maps`... folders directly inside.
-3. Start Flipendo and allow **All files access** when it asks, then open the app again.
-4. On the start screen pick **Harry Potter 3**. If it does not find the game by itself, tap **Choose folder** and select the
-   folder from step 2. The launcher remembers it.
+   into the app's own folder on the phone, as `Android/data/io.github.flipendo.spike/files/FlipendoHP3` (from a PC over USB file
+   transfer, or `adb push`; the phone's own file manager can't open `Android/data` on Android 11 and newer). Keep the `System`,
+   `Maps`... folders directly inside. Uninstalling the app deletes that folder.
+3. Start Flipendo: no permission is needed for that folder.
+4. On the start screen pick **Harry Potter 3**. If the game is somewhere else (an older `/sdcard/FlipendoHP3`, or an SD card),
+   tap **Choose folder** and select it: Flipendo then asks for **All files access** once. The launcher remembers the folder.
 5. Play: the left half of the screen is a floating stick, drag the right half to look around, the big button casts, the
    other buttons jump and use. Settings (the gear, top right) has the control layout, render scale, FPS limit and a debug menu with
    cheats and a level list.

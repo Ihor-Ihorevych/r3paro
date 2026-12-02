@@ -171,12 +171,12 @@ pub fn register_image(vm: &mut Vm<'_>, name: &str, image: Image) -> Option<ObjId
 /// Whether the configured language draws its text with system fonts (its script is missing from HP3's
 /// bitmap fonts).
 pub fn need_sap_font(vm: &mut Vm<'_>) -> bool {
-    // The language is kept in lower case. Ukrainian, Belarusian, Georgian, Latvian, German, Spanish (est), Russian (rsl) and the two Portuguese (ptb, ptp) are Flipendo's translations.
+    // The language is kept in lower case. Ukrainian, Belarusian, Georgian, Latvian, German, Spanish (est), Russian (rsl), Slovenian (slv) and the two Portuguese (ptb, ptp) are Flipendo's translations.
     // The subtitles stay in the language of the voices, so Russian voices need them whatever the menus speak (English voices do
     // not: an install that has both draws English with HP3's own fonts).
     let russian_voices = vm.db.set.language == "rus";
     let w = world(vm);
-    matches!(w.config.language.as_str(), "rus" | "cze" | "pol" | "tha" | "jap" | "kor" | "sim" | "tra" | "ukr" | "bel" | "geo" | "lav" | "ger" | "est" | "rsl" | "ptb" | "ptp") || russian_voices
+    matches!(w.config.language.as_str(), "rus" | "cze" | "pol" | "tha" | "jap" | "kor" | "sim" | "tra" | "ukr" | "bel" | "geo" | "lav" | "ger" | "est" | "rsl" | "ptb" | "ptp" | "slv") || russian_voices
 }
 
 /// The system font standing in for a bitmap font of the size class in `bitmap_name` (Tiny, Small, Med, Big,

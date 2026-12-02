@@ -921,12 +921,12 @@ fn climb_or_slide(vm: &mut Vm<'_>, a: ObjId, delta: Vec3, hit: Hit) -> bool {
     false
 }
 
-/// With a `hit.flag` file next to the game's data (or `HP3_HIT_LOG` set), says once a second what blocks a mover.
+/// With `HP3_HIT_LOG` set (on a phone: a line `HP3_HIT_LOG=1` in `env.flag` in the game folder), says once a second what blocks a mover.
 fn log_block(vm: &mut Vm<'_>, a: ObjId, hit: &Hit) {
     if world(vm).frame % 30 != 0 {
         return;
     }
-    let wanted = crate::envc::var_os("HP3_HIT_LOG").is_some() || std::path::Path::new("/sdcard/FlipendoHP3/hit.flag").exists();
+    let wanted = crate::envc::var_os("HP3_HIT_LOG").is_some();
     if !wanted {
         return;
     }
