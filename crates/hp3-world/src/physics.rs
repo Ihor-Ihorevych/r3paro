@@ -1563,6 +1563,9 @@ fn fall(vm: &mut Vm<'_>, a: ObjId, dt: f32) {
             }
             // The controller hears the landing first and can keep it from the pawn (the hero's slide takes the
             // falling speed there, the fire crab's flip counts its bounces).
+            if pawn && is_player_pawn(vm, a) {
+                crate::haptics::landed(-v.z); // a hard landing is felt (the phone vibrates)
+            }
             let held = pawn
                 && get(vm, a, "Controller").as_obj().is_some_and(|c| fire(vm, c, "NotifyLanded", &mut [value(hit.normal)]).as_bool());
             if !held {

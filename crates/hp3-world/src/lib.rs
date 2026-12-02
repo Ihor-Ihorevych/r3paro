@@ -13,6 +13,7 @@ pub mod collision;
 pub mod config;
 pub mod fonts;
 pub mod gifts;
+pub mod haptics;
 pub mod nav;
 pub mod gui;
 pub mod input;
@@ -1181,6 +1182,7 @@ pub fn tick(vm: &mut Vm<'_>, dt: f32) {
     }
     let t_pre = std::time::Instant::now();
     perception::tick(vm);
+    haptics::tick(vm);
     let t_perception = t_pre.elapsed();
     if std::env::var_os("HP3_NO_BAKED_SYNC").is_none() {
         sync_baked_collision(vm);
