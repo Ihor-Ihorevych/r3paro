@@ -66,6 +66,18 @@ pub fn init(vm: &mut Vm<'_>, pc: ObjId) {
     world(vm).viewport = Viewport { player: Some(player), master: Some(master), console, gui };
 }
 
+/// Gives the local player's viewport to `pc`: made now if there is none yet, else taken from the controller that had
+/// it. The console and the menus stay the same ones; without a viewport a controller pauses the game but can open no
+/// menu (`PlayerController.ClientOpenMenu` begins with `Player.GUIController`).
+pub fn give_viewport(vm: &mut Vm<'_>, pc: ObjId) {
+    let Some(player) = world(vm).viewport.player else { return init(vm, pc) };
+    if let Some(old) = get(vm, player, "Actor").as_obj().filter(|&old| old != pc) {
+        set(vm, old, "Player", Value::Object(None));
+    }
+    set(vm, player, "Actor", Value::Object(Some(pc)));
+    set(vm, pc, "Player", Value::Object(Some(player)));
+}
+
 /// Opens a menu page (`Package.Class`) in the GUI controller.
 pub fn open_menu(vm: &mut Vm<'_>, page: &str) -> bool {
     let Some(gui) = world(vm).viewport.gui else { return false };

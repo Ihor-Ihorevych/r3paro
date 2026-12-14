@@ -1529,6 +1529,7 @@ fn follow_player(vm: &mut Vm<'_>) {
     let is_player = vm.db.objects.get(owner).class.is_some_and(|c| vm.is_child_of(c, pcc));
     if is_player {
         world(vm).player = Some(owner);
+        interactions::give_viewport(vm, owner);
         if get(vm, owner, "PlayerInput").as_obj().is_none() {
             fire(vm, owner, "InitInputSystem", &mut []);
         }

@@ -698,18 +698,15 @@ pub fn restore(vm: &mut Vm<'_>, slot: &Slot) {
         let alive = pc.is_some_and(|p| !vm.db.objects.get(p).deleted && world(vm).actors.contains(&p));
         eprintln!("load: player {name:?} alive {alive}, {} actors, {} saved", world(vm).actors.len(), slot.actors.len());
     }
-    // The game does not log a player in when it opens a saved level: the player's controller is one of the
-    // saved actors, and the engine gives it its viewport and input here, as a login would.
-    if world(vm).player.is_none() {
-        let found = ids.get(&slot.player).copied();
-        if let Some(pc) = found {
-            world(vm).player = Some(pc);
-            crate::interactions::init(vm, pc);
-            if get(vm, pc, "PlayerInput").as_obj().is_none() {
-                fire(vm, pc, "InitInputSystem", &mut []);
-            }
-            crate::init_camera_settings(vm, pc);
+    // The player's controller is one of the saved actors. It takes the viewport and gets its input here, from the
+    // controller the map's load logged in (which the save may number differently, so it has just been dropped).
+    if let Some(pc) = ids.get(&slot.player).copied() {
+        world(vm).player = Some(pc);
+        crate::interactions::give_viewport(vm, pc);
+        if get(vm, pc, "PlayerInput").as_obj().is_none() {
+            fire(vm, pc, "InitInputSystem", &mut []);
         }
+        crate::init_camera_settings(vm, pc);
     }
     let w = world(vm);
     w.time = slot.time;
