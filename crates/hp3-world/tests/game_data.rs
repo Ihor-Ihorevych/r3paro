@@ -76,3 +76,33 @@ fn the_pause_menu_opens_after_loading_a_save() {
         }
     });
 }
+
+#[test]
+fn a_backwards_slide_is_pushed_down_the_slide_at_no_more_than_ground_speed() {
+    with_level(|vm| {
+        let (_, pawn) = player(vm);
+        const PHYS_WALKING: u8 = 1;
+        let yaw = match get(vm, pawn, "Rotation") {
+            Value::Struct(f) => f[1].as_int(),
+            other => panic!("rotation is {other:?}"),
+        };
+        let angle = yaw as f32 * std::f32::consts::TAU / 65536.0;
+        let downhill = Vec3::new(angle.cos(), angle.sin(), 0.0);
+        set(vm, pawn, "Physics", Value::Byte(PHYS_WALKING));
+        set(vm, pawn, "bIsSliding", Value::Bool(true));
+        set(vm, pawn, "SlideDirectionYaw", Value::Int(yaw));
+        set(vm, pawn, "Acceleration", value(Vec3::ZERO));
+        set(vm, pawn, "Velocity", value(downhill * -400.0));
+        let before = vec(&get(vm, pawn, "Location"));
+        let top = get(vm, pawn, "GroundSpeed").as_float();
+
+        vm.log.clear();
+        hp3_world::physics::step_actor(vm, pawn, DT);
+
+        assert!(vm.log.iter().any(|l| l.contains("Slid Backwards")), "the game's script did not boost: {:?}", vm.log);
+        let moved = (vec(&get(vm, pawn, "Location")) - before).truncate().length();
+        assert!(moved <= top * DT + 2.0, "moved {moved} units in one tick at ground speed {top}");
+        let speed = vec(&get(vm, pawn, "Velocity")).truncate().length();
+        assert!(speed <= top + 1.0, "speed {speed} above ground speed {top}");
+    });
+}

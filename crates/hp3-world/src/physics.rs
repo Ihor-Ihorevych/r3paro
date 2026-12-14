@@ -600,6 +600,24 @@ fn ground_friction(vm: &mut Vm<'_>, a: ObjId) -> f32 {
 /// stop. With acceleration, the part of its velocity not along the push bleeds off, the push is added (capped by
 /// `AccelRate`, less when the pawn walks or crouches), and the result is limited to its top speed (scaled by
 /// `DesiredSpeed` for computer-controlled pawns and by `WalkingPct` or `CrouchedPct`).
+/// The most a walker may do: its `GroundSpeed`, scaled by `DesiredSpeed` when no player steers it and by the walking or
+/// crouching share.
+fn top_ground_speed(vm: &mut Vm<'_>, a: ObjId, human: bool) -> f32 {
+    let mut top = get(vm, a, "GroundSpeed").as_float().max(1.0);
+    if !human {
+        let desired = get(vm, a, "DesiredSpeed").as_float();
+        top *= if desired > 0.0 { desired } else { 1.0 };
+    }
+    let crouched = get(vm, a, "bIsCrouched").as_bool();
+    if crouched || get(vm, a, "bIsWalking").as_bool() {
+        let share = get(vm, a, if crouched { "CrouchedPct" } else { "WalkingPct" }).as_float();
+        if share > 0.0 {
+            top *= share;
+        }
+    }
+    top
+}
+
 fn ground_velocity(vm: &mut Vm<'_>, a: ObjId, accel: Vec3, mut vel: Vec3, dt: f32, human: bool) -> (Vec3, Vec3) {
     let friction = ground_friction(vm, a);
     let slow = get(vm, a, "bIsWalking").as_bool() || get(vm, a, "bIsCrouched").as_bool();
@@ -632,18 +650,7 @@ fn ground_velocity(vm: &mut Vm<'_>, a: ObjId, accel: Vec3, mut vel: Vec3, dt: f3
         vel -= (vel - dir * speed) * (dt * friction).min(1.0);
         vel += accel * dt;
     }
-    let mut top = get(vm, a, "GroundSpeed").as_float().max(1.0);
-    if !human {
-        let desired = get(vm, a, "DesiredSpeed").as_float();
-        top *= if desired > 0.0 { desired } else { 1.0 };
-    }
-    if slow {
-        top *= share;
-    }
-    if vel.length() > top {
-        vel = vel.normalize() * top;
-    }
-    (vel, accel)
+    (vel.clamp_length_max(top_ground_speed(vm, a, human)), accel)
 }
 
 /// A walking pawn for one tick.
@@ -749,8 +756,12 @@ fn walk(vm: &mut Vm<'_>, a: ObjId, dt: f32) {
         if vm.db.objects.get(a).deleted || get(vm, a, "Physics").as_byte() != PHYS_WALKING {
             return;
         }
+        // The speed limit holds for what the script left too (HP3's `calcVelocity`: ModifyVelocity, then the cap), and the
+        // scripts count on it: the slide's push for a pawn turned backwards is its old speed times 200.
         let mut v = vec(&get(vm, a, "Velocity"));
         v.z = 0.0;
+        v = v.clamp_length_max(top_ground_speed(vm, a, human));
+        set(vm, a, "Velocity", value(v));
         v
     };
     let start = vec(&get(vm, a, "Location"));
