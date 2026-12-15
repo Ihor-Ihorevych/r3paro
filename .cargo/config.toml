@@ -7,7 +7,7 @@ rustflags = [
     # one thread: the game loop waits (sleep, vsync) by suspending into the browser (JSPI), the same way as the C++ web build
     "-C", "link-arg=-sJSPI",
     "-C", "link-arg=-sALLOW_MEMORY_GROWTH=1",
-    "-C", "link-arg=-sINITIAL_MEMORY=768MB",
+    "-C", "link-arg=-sINITIAL_MEMORY=256MB",
     "-C", "link-arg=-sMAXIMUM_MEMORY=4GB",
     "-C", "link-arg=-sSTACK_SIZE=8MB",
     "-C", "link-arg=-sMIN_WEBGL_VERSION=2",
