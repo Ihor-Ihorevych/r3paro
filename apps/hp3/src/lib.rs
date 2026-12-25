@@ -874,7 +874,14 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                     let scale = width as f32 / ww.max(1) as f32;
                     hp3_world::gui::mouse_move(&mut vm, x * scale, y * scale);
                 }
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if in_menu => hp3_world::gui::mouse_button(&mut vm, true),
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if in_menu => {
+                    // A page that opens under a cursor that stays still gets no motion event, so nothing on it is highlighted
+                    // and the click would go nowhere: look what is under the cursor first.
+                    let (ww, _) = window.size();
+                    let scale = width as f32 / ww.max(1) as f32;
+                    hp3_world::gui::mouse_move(&mut vm, x * scale, y * scale);
+                    hp3_world::gui::mouse_button(&mut vm, true);
+                }
                 Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } if in_menu => hp3_world::gui::mouse_button(&mut vm, false),
                 // Escape opens the game's menu; Shift+Escape leaves the program.
                 Event::KeyDown { keycode: Some(Keycode::Escape), keymod, .. }
