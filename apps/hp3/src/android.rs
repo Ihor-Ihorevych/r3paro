@@ -105,10 +105,30 @@ static FOV_OFFSET: AtomicU32 = AtomicU32::new(0);
 static UI_SCALE: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
 static SAVED: AtomicI32 = AtomicI32::new(0);
 static LEVEL: Mutex<String> = Mutex::new(String::new());
+/// The menu's items for the gamepad, each left, top, right, bottom (0..1 of the view) and kind (0 a button, 1 a slider).
+static MENU_ITEMS: Mutex<Vec<f32>> = Mutex::new(Vec::new());
+/// A slider the pad moves: its place in the list, and whether to the right.
+static MENU_ADJUST: Mutex<Option<(usize, bool)>> = Mutex::new(None);
 
 /// A menu (rather than play) is on screen: the touch controls hide their buttons.
 pub fn set_in_menu(open: bool) {
     IN_MENU.store(open, Ordering::Relaxed);
+}
+
+/// The menu's items for the gamepad: boxes in pixels of a `width` x `height` picture, and whether each is a slider.
+pub fn set_menu_items(items: &[([f32; 4], bool)], width: u32, height: u32) {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    if let Ok(mut list) = MENU_ITEMS.lock() {
+        list.clear();
+        for (b, slider) in items {
+            list.extend([b[0] / w, b[1] / h, b[2] / w, b[3] / h, if *slider { 1.0 } else { 0.0 }]);
+        }
+    }
+}
+
+/// The slider step the pad asked for since the last call.
+pub fn take_menu_adjust() -> Option<(usize, bool)> {
+    MENU_ADJUST.lock().ok().and_then(|mut a| a.take())
 }
 
 /// A cutscene holds the player: the touch controls offer Skip and stop steering.
@@ -217,7 +237,6 @@ native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeSetDebugMode, 
 native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeSetAutoJump, _on: u8);
 native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeSetPerfLog, _on: u8);
 native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeSetTouch, _x: f32, _y: f32, _down: u8);
-native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeMenuAdjust, _index: i32, _dir: i32);
 native_unit!(Java_io_github_flipendo_spike_FlipendoActivity_nativeSetLessonTimeScale, _scale: f32);
 
 #[unsafe(no_mangle)]
@@ -255,10 +274,36 @@ pub extern "system" fn Java_io_github_flipendo_spike_FlipendoActivity_nativeFram
     FRAMES.load(Ordering::Relaxed)
 }
 
-/// The game's own menu items for the gamepad: none (the engine draws its menus itself).
+/// The game's own menu items for the gamepad, five numbers each (see `MENU_ITEMS`): the overlay takes the pad's buttons before SDL
+/// sees them, moves the cursor between these with the D-pad and the left stick, and clicks with A.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_github_flipendo_spike_FlipendoActivity_nativeMenuItems(_env: Env, _class: *mut c_void) -> *mut c_void {
-    std::ptr::null_mut()
+pub extern "system" fn Java_io_github_flipendo_spike_FlipendoActivity_nativeMenuItems(env: Env, _class: *mut c_void) -> *mut c_void {
+    if env.is_null() {
+        return std::ptr::null_mut();
+    }
+    let items = MENU_ITEMS.lock().map(|i| i.clone()).unwrap_or_default();
+    // JNI's function table: NewFloatArray is entry 181 and SetFloatArrayRegion entry 213.
+    type NewArray = unsafe extern "system" fn(Env, i32) -> *mut c_void;
+    type SetRegion = unsafe extern "system" fn(Env, *mut c_void, i32, i32, *const f32);
+    // SAFETY: `env` is the JNIEnv the VM passed in; its table has these entries at these indices, and the array is as long as `items`.
+    unsafe {
+        let table = *env;
+        let new_array: NewArray = std::mem::transmute(*table.add(181));
+        let set_region: SetRegion = std::mem::transmute(*table.add(213));
+        let out = new_array(env, items.len() as i32);
+        if !out.is_null() && !items.is_empty() {
+            set_region(env, out, 0, items.len() as i32, items.as_ptr());
+        }
+        out
+    }
+}
+
+/// Left or right on the menu slider at that place in the list; the game thread moves it (`take_menu_adjust`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_flipendo_spike_FlipendoActivity_nativeMenuAdjust(_env: Env, _class: *mut c_void, index: i32, dir: i32) {
+    if let Ok(mut a) = MENU_ADJUST.lock() {
+        *a = usize::try_from(index).ok().map(|i| (i, dir > 0));
+    }
 }
 
 /// The quick save the touch controls' Save button asks for.

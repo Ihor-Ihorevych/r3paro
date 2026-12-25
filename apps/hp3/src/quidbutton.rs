@@ -16,6 +16,13 @@ fn layout(width: u32, height: u32) -> ([f32; 4], f32) {
     ([width as f32 * 0.03, height as f32 - h - height as f32 * 0.05, w, h], s)
 }
 
+/// The button's box in render pixels: left, top, right, bottom.
+#[cfg(target_os = "android")]
+pub fn bounds(width: u32, height: u32) -> [f32; 4] {
+    let ([x, y, w, h], _) = layout(width, height);
+    [x, y, x + w, y + h]
+}
+
 /// Whether the point (render pixels) is on the button.
 pub fn hit(x: f32, y: f32, width: u32, height: u32) -> bool {
     let ([bx, by, bw, bh], _) = layout(width, height);

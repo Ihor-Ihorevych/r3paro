@@ -598,6 +598,8 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     look_mode(&sdl, &window, true);
     let mut events = sdl.event_pump()?;
     // No gamepad subsystem is not fatal: the keyboard and the touch controls still work.
+    #[cfg(target_os = "android")]
+    let mut menu_items_at = Instant::now();
     let mut pad = sdl.gamepad().map(gamepad::Pad::new).map_err(|e| eprintln!("gamepad: off ({e})")).ok();
     let mut pad_clock = Instant::now();
     let mut last = Instant::now();
@@ -689,6 +691,24 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             let front = hp3_world::quidditch::menu::front_end_map(&mut vm);
             front.eq_ignore_ascii_case(&current_map) || hp3_world::gui::top_menu_class(&mut vm).is_some_and(|c| c.starts_with("Tab_"))
         };
+        // The phone's gamepad mapping steps between the menu's items itself (the Settings view and the captain's box have none).
+        #[cfg(target_os = "android")]
+        {
+            if let Some((index, right)) = android::take_menu_adjust()
+                && game_menu
+                && !settings_view.open
+            {
+                hp3_world::gui::menu_adjust(&mut vm, index, right);
+            }
+            if menu_items_at.elapsed() >= std::time::Duration::from_millis(100) {
+                menu_items_at = Instant::now();
+                let mut items = if game_menu && !settings_view.open { hp3_world::gui::menu_items(&mut vm) } else { Vec::new() };
+                if quid_button {
+                    items.push((quidbutton::bounds(width, height), false));
+                }
+                android::set_menu_items(&items, width, height);
+            }
+        }
         let status = settings_status(&mut vm, &current_map);
         // Window coordinates to the render target's pixels (the mouse and a finger).
         let pixel_scale = width as f32 / window.size().0.max(1) as f32;

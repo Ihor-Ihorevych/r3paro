@@ -682,7 +682,188 @@ pub fn key(vm: &mut Vm<'_>, key: u8, action: u8, delta: f32) -> bool {
         }
     }
     let mut args = [Value::Byte(key), Value::Byte(action), Value::Float(delta)];
-    call_delegate(vm, page, "OnKeyEvent", &mut args).as_bool()
+    if call_delegate(vm, page, "OnKeyEvent", &mut args).as_bool() {
+        return true;
+    }
+    // The page's script may have closed it or opened another.
+    top_page(vm) == Some(page) && navigate(vm, page, key, action)
+}
+
+/// A direction key moves the highlight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dir {
+    Left,
+    Up,
+    Right,
+    Down,
+}
+
+/// Arrows and Enter on a page whose script does not use them: the arrows put the cursor on the next control that way, Enter
+/// clicks the one under it. It goes through the mouse's own path, so highlights, hints and clicks are the same as with a mouse.
+/// Our own addition (HP3's front end is made for the mouse), for a gamepad; not reimplemented from the game.
+fn navigate(vm: &mut Vm<'_>, page: ObjId, key: u8, action: u8) -> bool {
+    const PRESS: u8 = 1;
+    const RELEASE: u8 = 3;
+    let dir = match key {
+        0x0d => None,
+        0x25 => Some(Dir::Left),
+        0x26 => Some(Dir::Up),
+        0x27 => Some(Dir::Right),
+        0x28 => Some(Dir::Down),
+        _ => return false,
+    };
+    let Some(gui) = world(vm).viewport.gui else { return false };
+    let (x, y) = (get(vm, gui, "MouseX").as_float(), get(vm, gui, "MouseY").as_float());
+    let Some(dir) = dir else {
+        let active = get(vm, gui, "ActiveControl").as_obj();
+        match action {
+            PRESS => {
+                // The control may belong to a page that has closed since the cursor last moved.
+                mouse_move(vm, x, y);
+                if get(vm, gui, "ActiveControl").as_obj().is_none() {
+                    return false;
+                }
+                mouse_button(vm, true);
+            }
+            RELEASE if active.is_some_and(|o| get(vm, o, "MenuState").as_byte() == MSAT_PRESSED) => mouse_button(vm, false),
+            _ => return false,
+        }
+        return true;
+    };
+    if action == RELEASE {
+        return false;
+    }
+    let mut targets = Vec::new();
+    nav_targets(vm, page, page, &mut targets, 0);
+    let current = targets.iter().position(|(_, b)| x >= b[0] && x < b[2] && y >= b[1] && y < b[3]);
+    // On a slider left and right move its handle.
+    if let Some(i) = current
+        && matches!(dir, Dir::Left | Dir::Right)
+        && is_a(vm, targets[i].0, "GUISlider")
+    {
+        let (o, b) = targets[i];
+        step_slider(vm, o, b, dir == Dir::Right);
+        return true;
+    }
+    let boxes: Vec<[f32; 4]> = targets.iter().map(|(_, b)| *b).collect();
+    let Some(next) = next_box(&boxes, current, dir) else { return false };
+    let b = boxes[next];
+    mouse_move(vm, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    true
+}
+
+/// Moves a slider's handle one step, with a click where the handle goes: a twentieth of its way, or more where the slider rounds
+/// that back to the value it had.
+fn step_slider(vm: &mut Vm<'_>, o: ObjId, b: [f32; 4], right: bool) {
+    let (min, max, value) = (get(vm, o, "MinValue").as_float(), get(vm, o, "MaxValue").as_float(), get(vm, o, "Value").as_float());
+    let at = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+    for step in [0.05, 0.1, 0.2, 0.5, 1.0] {
+        let to = at + if right { step } else { -step };
+        // Inside the box: a cursor on its far edge would be off the slider.
+        let x = (b[0] + to * (b[2] - b[0])).clamp(b[0], (b[2] - 1.0).max(b[0]));
+        mouse_move(vm, x, (b[1] + b[3]) / 2.0);
+        mouse_button(vm, true);
+        mouse_button(vm, false);
+        let now = get(vm, o, "Value").as_float();
+        if (now - value) * if right { 1.0 } else { -1.0 } > 0.0 {
+            break;
+        }
+    }
+}
+
+/// The open page's controls a click reaches, for a front end that steps between them itself (the phone's gamepad mapping): the box
+/// of each (left, top, right, bottom in the canvas' pixels) and whether it is a slider.
+pub fn menu_items(vm: &mut Vm<'_>) -> Vec<([f32; 4], bool)> {
+    let Some(page) = top_page(vm) else { return Vec::new() };
+    let mut targets = Vec::new();
+    nav_targets(vm, page, page, &mut targets, 0);
+    targets.into_iter().map(|(o, b)| (b, is_a(vm, o, "GUISlider"))).collect()
+}
+
+/// Moves the slider at that place in `menu_items` one step.
+pub fn menu_adjust(vm: &mut Vm<'_>, index: usize, right: bool) {
+    let Some(page) = top_page(vm) else { return };
+    let mut targets = Vec::new();
+    nav_targets(vm, page, page, &mut targets, 0);
+    if let Some(&(o, b)) = targets.get(index)
+        && is_a(vm, o, "GUISlider")
+    {
+        step_slider(vm, o, b, right);
+    }
+}
+
+/// Whether a control is there to be chosen. The front end has an invisible button that answers to nothing (`cDecoy`); a save slot
+/// has no click handler of its own, its page notes the slot when the cursor comes onto it (`OnWatch`) and takes the click itself.
+fn selectable(vm: &mut Vm<'_>, o: ObjId) -> bool {
+    /// The menu state of a control that is switched off.
+    const DISABLED: u8 = 4;
+    if get(vm, o, "MenuState").as_byte() == DISABLED {
+        return false;
+    }
+    is_a(vm, o, "GUISlider")
+        || is_a(vm, o, "GUIList")
+        || ["__OnClick__Delegate", "__OnWatch__Delegate"]
+            .iter()
+            .any(|d| matches!(get(vm, o, d), Value::Delegate(_, n) if n != hp3_script::Name::NONE))
+}
+
+/// The boxes the arrows step through: every control a click in its middle reaches, and each row of an open list.
+fn nav_targets(vm: &mut Vm<'_>, page: ObjId, o: ObjId, out: &mut Vec<(ObjId, [f32; 4])>, depth: usize) {
+    if depth > 16 || !get(vm, o, "bVisible").as_bool() {
+        return;
+    }
+    if o != page && get(vm, o, "bAcceptsInput").as_bool() && selectable(vm, o) {
+        let b: Vec<f32> = (0..4).map(|i| indexed(vm, o, "Bounds", i).as_float()).collect();
+        let rows = if is_a(vm, o, "GUIList") {
+            let count = list_items(vm, o).len();
+            list_rows(vm, o, count).max(1)
+        } else {
+            1
+        };
+        let h = (b[3] - b[1]) / rows as f32;
+        for i in 0..rows {
+            let row = [b[0], b[1] + h * i as f32, b[2], b[1] + h * (i + 1) as f32];
+            if row[2] > row[0] && h > 0.0 && hit_top(vm, page, (row[0] + row[2]) / 2.0, (row[1] + row[3]) / 2.0) == Some(o) {
+                out.push((o, row));
+            }
+        }
+    }
+    if let Value::Array(children) = get(vm, o, "Controls") {
+        for c in children.iter().filter_map(Value::as_obj) {
+            nav_targets(vm, page, c, out, depth + 1);
+        }
+    }
+}
+
+/// The box to go to from `current` (left, top, right, bottom): the nearest one that way, a step to the side counting double;
+/// sideways only within the same row. The first box in reading order when the cursor is on none.
+fn next_box(boxes: &[[f32; 4]], current: Option<usize>, dir: Dir) -> Option<usize> {
+    let center = |b: &[f32; 4]| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+    let Some(from) = current else {
+        return (0..boxes.len()).min_by(|&a, &b| (boxes[a][1], boxes[a][0]).partial_cmp(&(boxes[b][1], boxes[b][0])).unwrap_or(std::cmp::Ordering::Equal));
+    };
+    let f = boxes[from];
+    let (fx, fy) = center(&f);
+    // How far apart two spans are, 0 when they overlap.
+    let gap = |a0: f32, a1: f32, b0: f32, b1: f32| (b0 - a1).max(a0 - b1).max(0.0);
+    let mut best: Option<(f32, usize)> = None;
+    for (i, b) in boxes.iter().enumerate() {
+        let (x, y) = center(b);
+        let (along, aside) = match dir {
+            Dir::Left => (fx - x, gap(f[1], f[3], b[1], b[3])),
+            Dir::Right => (x - fx, gap(f[1], f[3], b[1], b[3])),
+            Dir::Up => (fy - y, gap(f[0], f[2], b[0], b[2])),
+            Dir::Down => (y - fy, gap(f[0], f[2], b[0], b[2])),
+        };
+        if i == from || along < 1.0 || (matches!(dir, Dir::Left | Dir::Right) && aside > 0.0) {
+            continue;
+        }
+        let score = along + aside * 2.0;
+        if best.is_none_or(|(s, _)| score < s) {
+            best = Some((score, i));
+        }
+    }
+    best.map(|(_, i)| i)
 }
 
 fn arg_f(a: &[Value], i: usize) -> Option<f32> {
@@ -897,4 +1078,37 @@ pub fn top_menu_class(vm: &mut Vm<'_>) -> Option<String> {
     let page = top_page(vm)?;
     let class = vm.db.objects.get(page).class?;
     Some(vm.db.names.get(vm.db.get(class).name).to_string())
+}
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+
+    // The front end's four entries, each a little further right than the one above, not touching each other.
+    const MENU: [[f32; 4]; 4] = [[182.0, 275.0, 250.0, 291.0], [198.0, 307.0, 270.0, 323.0], [233.0, 339.0, 282.0, 355.0], [264.0, 373.0, 331.0, 389.0]];
+
+    #[test]
+    fn up_and_down_step_through_a_menu() {
+        for i in 0..3 {
+            assert_eq!(next_box(&MENU, Some(i), Dir::Down), Some(i + 1));
+            assert_eq!(next_box(&MENU, Some(i + 1), Dir::Up), Some(i));
+        }
+        assert_eq!(next_box(&MENU, Some(0), Dir::Up), None);
+        assert_eq!(next_box(&MENU, Some(3), Dir::Down), None);
+    }
+
+    #[test]
+    fn sideways_stays_in_the_row() {
+        assert_eq!(next_box(&MENU, Some(0), Dir::Right), None);
+        let grid = [[0.0, 0.0, 10.0, 10.0], [20.0, 0.0, 30.0, 10.0], [0.0, 20.0, 10.0, 30.0], [20.0, 20.0, 30.0, 30.0]];
+        assert_eq!(next_box(&grid, Some(0), Dir::Right), Some(1));
+        assert_eq!(next_box(&grid, Some(3), Dir::Left), Some(2));
+        assert_eq!(next_box(&grid, Some(1), Dir::Down), Some(3));
+    }
+
+    #[test]
+    fn the_first_press_takes_the_first_entry() {
+        assert_eq!(next_box(&MENU, None, Dir::Down), Some(0));
+        assert_eq!(next_box(&[], None, Dir::Down), None);
+    }
 }
