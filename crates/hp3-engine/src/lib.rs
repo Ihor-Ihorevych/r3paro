@@ -914,6 +914,21 @@ impl View {
     }
 }
 
+/// Whether the view is from inside a character (its back to a wall, the camera has nowhere else to go): it is not drawn then,
+/// or its head would be seen from within. Not known to be in the original.
+fn eye_inside(vm: &mut Vm<'_>, a: ObjId, eye: Vec3) -> bool {
+    /// A big creature's cylinder is much wider than its body.
+    const WIDEST: f32 = 20.0;
+    /// How far the hair reaches over the cylinder.
+    const HAIR: f32 = 10.0;
+    if !vm.db.find("Pawn").zip(vm.db.objects.get(a).class).is_some_and(|(pawn, c)| vm.is_child_of(c, pawn)) {
+        return false;
+    }
+    let d = eye - hp3_world::rd_vec(vm, a, "Location") - Vec3::Z * hp3_world::physics::view_offset(vm, a);
+    let (radius, height) = (hp3_world::rd(vm, a, "CollisionRadius").as_float(), hp3_world::rd(vm, a, "CollisionHeight").as_float());
+    d.truncate().length() < radius.min(WIDEST) && d.z > -height && d.z < height + HAIR
+}
+
 /// The meshes to draw this frame with their actor-to-world transforms.
 pub fn actor_instances(
     vm: &mut Vm<'_>,
@@ -1030,6 +1045,13 @@ pub fn actor_instances(
             && (a == pawn || hp3_world::read(vm, a, owner_slot).as_obj() == Some(pawn) || hp3_world::read(vm, a, base_slot).as_obj() == Some(pawn))
         {
             continue;
+        }
+        // A character the camera is inside of is left out, with what it wears and carries.
+        if let Some(v) = &view {
+            let (owner, base) = (hp3_world::read(vm, a, owner_slot).as_obj(), hp3_world::read(vm, a, base_slot).as_obj());
+            if [Some(a), owner, base].into_iter().flatten().any(|o| eye_inside(vm, o, v.eye)) {
+                continue;
+            }
         }
         let mesh = if draw_type == DT_MESH { hp3_world::rd(vm, a, "Mesh").as_obj() } else { hp3_world::rd(vm, a, "StaticMesh").as_obj() };
         let Some(mesh) = mesh else { continue };
