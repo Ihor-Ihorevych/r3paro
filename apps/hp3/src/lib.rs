@@ -691,6 +691,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             let front = hp3_world::quidditch::menu::front_end_map(&mut vm);
             front.eq_ignore_ascii_case(&current_map) || hp3_world::gui::top_menu_class(&mut vm).is_some_and(|c| c.starts_with("Tab_"))
         };
+        let quid_left = if quid_button { quidbutton::place(&hp3_world::gui::menu_items(&mut vm), width, height) } else { 0.0 };
         // The phone's gamepad mapping steps between the menu's items itself (the Settings view and the captain's box have none).
         #[cfg(target_os = "android")]
         {
@@ -704,7 +705,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                 menu_items_at = Instant::now();
                 let mut items = if game_menu && !settings_view.open { hp3_world::gui::menu_items(&mut vm) } else { Vec::new() };
                 if quid_button {
-                    items.push((quidbutton::bounds(width, height), false));
+                    items.push((quidbutton::bounds(quid_left, width, height), false));
                 }
                 android::set_menu_items(&items, width, height);
             }
@@ -771,12 +772,12 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                 Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if quid_button && {
                     let (ww, _) = window.size();
                     let scale = width as f32 / ww.max(1) as f32;
-                    quidbutton::hit(x * scale, y * scale, width, height)
+                    quidbutton::hit(x * scale, y * scale, quid_left, width, height)
                 } => commands::push("quidditch"),
                 Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } if quid_button && {
                     let (ww, _) = window.size();
                     let scale = width as f32 / ww.max(1) as f32;
-                    quidbutton::hit(x * scale, y * scale, width, height)
+                    quidbutton::hit(x * scale, y * scale, quid_left, width, height)
                 } => {}
                 // F7: gamma, brightness and contrast back to the defaults (also while a menu is open).
                 Event::KeyDown { scancode: Some(Scancode::F7), repeat: false, .. } => commands::push("resetpicture"),
@@ -1304,7 +1305,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             quads.extend(captain_talk.prompt(width, height));
         }
         if quid_button {
-            quads.extend(quidbutton::quads(width, height));
+            quads.extend(quidbutton::quads(quid_left, width, height));
         }
         let images = |k: &hp3_assets::loader::ObjKey| hud_cache.image(&loader, k);
         let hud = overlay.draw(&renderer, &quads, &images, &view, width, height);
