@@ -681,6 +681,12 @@ pub fn key(vm: &mut Vm<'_>, key: u8, action: u8, delta: f32) -> bool {
             return true;
         }
     }
+    // The in-game menu's pages ignore the first Escape they are given (`bIgnoreEscape`, set when a page opens), which would be the
+    // press that opened the menu. Here that press never reaches the page, so the flag took the next one and the menu needed two.
+    // NOT yet verified against the original's key handling.
+    if key == 0x1b && action == 1 && crate::slot(vm, page, "bIgnoreEscape").is_some() {
+        set(vm, page, "bIgnoreEscape", Value::Bool(false));
+    }
     let mut args = [Value::Byte(key), Value::Byte(action), Value::Float(delta)];
     call_delegate(vm, page, "OnKeyEvent", &mut args).as_bool()
 }
