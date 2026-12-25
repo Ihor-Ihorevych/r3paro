@@ -255,6 +255,27 @@ impl<'s> Loader<'s> {
         MaterialBlend::Opaque
     }
 
+    /// Whether a material is drawn from both sides: a `FinalBlend` or `Shader` with `TwoSided` on the way down to its texture.
+    pub fn is_two_sided(&self, pkg: &Rc<Package>, r: ObjRef) -> bool {
+        let Some((mut p, mut i)) = self.set.resolve(pkg, r) else { return false };
+        for _ in 0..16 {
+            let (found, next) = self
+                .with_tags(&p, i, |tags, _| {
+                    let found = ["TwoSided", "bTwoSided"].iter().any(|n| props::find(&p, tags, n, 0).is_some_and(|t| t.bool_value));
+                    let next = ["Diffuse", "Material"].iter().find_map(|n| props::find(&p, tags, n, 0).and_then(|t| t.as_obj()));
+                    (found, next)
+                })
+                .unwrap_or((false, None));
+            if found {
+                return true;
+            }
+            let Some((np, ni)) = next.and_then(|n| self.set.resolve(&p, n)) else { return false };
+            p = np;
+            i = ni;
+        }
+        false
+    }
+
     /// Like `image`, for a texture whose alpha channel is used (see `material_blend`): the alpha is kept.
     pub fn cutout_image(&self, pkg: &Rc<Package>, index: usize) -> Option<Rc<Image>> {
         let k = key(pkg, index);

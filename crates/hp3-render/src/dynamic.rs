@@ -259,6 +259,7 @@ struct MeshDraw {
     indices: wgpu::Buffer,
     count: u32,
     blend: MaterialBlend,
+    one_sided: bool,
     /// A skeletal mesh's vertices in its latest pose (empty until it is first posed): drawn from the frame's posed buffer.
     posed: RefCell<Vec<u8>>,
 }
@@ -316,6 +317,8 @@ impl GpuMesh {
 /// The actors' pipelines for one sample count.
 struct DynPipes {
     opaque: wgpu::RenderPipeline,
+    /// The same without the backs of the surfaces, for actors as built and for mirrored ones (whose triangles turn the other way).
+    opaque_front: [wgpu::RenderPipeline; 2],
     /// Sections blended by alpha and added by alpha: depth-tested, not written.
     alpha: wgpu::RenderPipeline,
     additive: wgpu::RenderPipeline,
@@ -336,7 +339,7 @@ impl DynSource {
     fn pipes(&self, d: &wgpu::Device, samples: u32) -> DynPipes {
         let multisample = wgpu::MultisampleState { count: samples, ..Default::default() };
         // `blend` None: opaque and cut-out sections (depth written); Some: blended with the given factors, depth only tested.
-        let make = |label: &str, fs: &str, blend: Option<wgpu::BlendState>| {
+        let make = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, cull_mode: Option<wgpu::Face>| {
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&self.layout),
@@ -356,7 +359,7 @@ impl DynSource {
                     targets: &[Some(wgpu::ColorTargetState { format: self.format, blend, write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
-                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                primitive: wgpu::PrimitiveState { cull_mode, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: blend.is_none(),
@@ -407,9 +410,10 @@ impl DynSource {
             cache: None,
         });
         DynPipes {
-            opaque: make("dynamic", "fs", None),
-            alpha: make("dynamic alpha", "fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING)),
-            additive: make("dynamic additive", "fs_blend", Some(additive)),
+            opaque: make("dynamic", "fs", None, None),
+            opaque_front: [wgpu::Face::Back, wgpu::Face::Front].map(|f| make("dynamic one-sided", "fs", None, Some(f))),
+            alpha: make("dynamic alpha", "fs_blend", Some(wgpu::BlendState::ALPHA_BLENDING), None),
+            additive: make("dynamic additive", "fs_blend", Some(additive), None),
             blob,
         }
     }
@@ -730,7 +734,7 @@ impl Dynamic {
                 contents: bytemuck::cast_slice(&b.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-            draws.push(MeshDraw { batch: bi, bind, vertices, indices, count: b.indices.len() as u32, blend: b.blend, posed: RefCell::default() });
+            draws.push(MeshDraw { batch: bi, bind, vertices, indices, count: b.indices.len() as u32, blend: b.blend, one_sided: b.one_sided, posed: RefCell::default() });
         }
         let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
         for v in geom.batches.iter().flat_map(|b| b.vertices.iter()) {
@@ -894,13 +898,14 @@ impl Dynamic {
                 r.queue.write_buffer(&inst.0, 0, &data);
             }
         }
+        let pipes = self.pipes_for(r, target.samples());
         let ring = self.instances.borrow();
         let inst = &ring.0[ring.1];
         let sections = |pass: &mut wgpu::RenderPass<'_>, kinds: &[(MaterialBlend, &wgpu::RenderPipeline)]| {
             for &(blend, pipeline) in kinds {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(3, r.shadow_maps().bind(), &[]);
-                for (i, (mesh, _, light)) in meshes.iter().enumerate() {
+                for (i, (mesh, world, light)) in meshes.iter().enumerate() {
                     pass.set_bind_group(2, &inst.1, &[(i as u64 * STRIDE) as u32]);
                     // A faded actor (a wall under Lumos) is all blended: its sections go with the alpha ones.
                     let faded = light.fade > 0.0;
@@ -912,6 +917,10 @@ impl Dynamic {
                         };
                         if !wanted {
                             continue;
+                        }
+                        if blend == MaterialBlend::Opaque {
+                            let mirrored = (*world * mesh.local).determinant() < 0.0;
+                            pass.set_pipeline(if d.one_sided { &pipes.opaque_front[mirrored as usize] } else { pipeline });
                         }
                         pass.set_bind_group(1, &d.bind, &[]);
                         match (&posed_buffer, posed_parts[i][k]) {
@@ -980,7 +989,6 @@ impl Dynamic {
             }
             }
         };
-        let pipes = self.pipes_for(r, target.samples());
         r.draw_target(
             scene,
             camera,
