@@ -176,6 +176,8 @@ pub struct Vm<'s> {
     pub profile: bool,
     /// Log every state change.
     pub trace_states: bool,
+    /// The actor whose turn it is in the world's tick (its Tick event, state code and timer), if any.
+    pub ticking: Option<ObjId>,
     /// Print calls of functions whose path contains this (lower-case), from `HP3_TRACE_CALLS`.
     pub trace_calls: Option<String>,
     /// `Engine.Actor`, when loaded: actors are never loaded lazily.
@@ -234,6 +236,7 @@ impl<'s> Vm<'s> {
             trivial: HashMap::default(),
             profile: false,
             trace_states: false,
+            ticking: None,
             profile_counts: HashMap::default(),
             profile_natives: HashMap::default(),
             func_info: Vec::new(),

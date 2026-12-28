@@ -566,7 +566,9 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
     if audio.is_none() {
         eprintln!("audio: off");
     }
-    let mut builder = video.window(&format!("hp3 - {map}"), 1280, 720);
+    // `HP3_WINDOW=<width>x<height>`: another window shape, to look at a layout as a phone shows it.
+    let (win_w, win_h) = std::env::var("HP3_WINDOW").ok().and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))).unwrap_or((1280, 720));
+    let mut builder = video.window(&format!("hp3 - {map}"), win_w, win_h);
     builder.resizable().position_centered();
     // On the phone the game fills the whole screen at the display's own size and shape, not a 16:9 window.
     if cfg!(target_os = "android") {
@@ -671,7 +673,7 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         let game_menu = hp3_world::gui::menu_open(&mut vm);
         let match_running = hp3_world::world(&mut vm).quidditch.is_some();
         // The Quidditch captain in the Grounds hub: a prompt while the player stands near, a speech box once they talk.
-        if captain_talk.open && (game_menu || match_running) {
+        if captain_talk.open && (game_menu || match_running || hp3_world::world(&mut vm).duel.is_some()) {
             captain_talk.open = false;
         }
         // The Settings view is a menu as well (a visible cursor; on the phone the touch controls step aside and a finger taps it).
@@ -682,13 +684,13 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
             look_mode(&sdl, &window, !menu);
         }
         let captain_near = !in_menu && !settings_view.open && !captain_talk.open && !match_running && hp3_world::quidditch::captain::near(&mut vm);
-        platform::set_captain_near(captain_near);
-        // The QUIDDITCH button is on the front-end menu and on the in-game menu (its tabbed pages), while no match runs and the
-        // Settings view is shut.
-        let quid_button = in_menu && !settings_view.open && hp3_world::world(&mut vm).quidditch.is_none() && {
-            let front = hp3_world::quidditch::menu::front_end_map(&mut vm);
-            front.eq_ignore_ascii_case(&current_map) || hp3_world::gui::top_menu_class(&mut vm).is_some_and(|c| c.starts_with("Tab_"))
-        };
+        // The duelling club's rival is talked to the same way (and with the same TALK button on the phone).
+        let rival_near = !in_menu && !settings_view.open && !captain_talk.open && !match_running && !captain_near && hp3_world::duel::club::near(&mut vm);
+        platform::set_captain_near(captain_near || rival_near);
+        // The QUIDDITCH button is on the in-game menu (its tabbed pages), while no match runs and the Settings view is shut.
+        // (Not on the front-end menu: the user asked for it gone from there, 2026-12-28. The captain in the Grounds hub and
+        // the Settings view's Quidditch tab are the ways in.)
+        let quid_button = in_menu && !settings_view.open && hp3_world::world(&mut vm).quidditch.is_none() && hp3_world::gui::top_menu_class(&mut vm).is_some_and(|c| c.starts_with("Tab_"));
         let status = settings_status(&mut vm, &current_map);
         // Window coordinates to the render target's pixels (the mouse and a finger).
         let pixel_scale = width as f32 / window.size().0.max(1) as f32;
@@ -803,14 +805,33 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                     };
                     captain_talk.open = true;
                 }
+                Event::KeyDown { scancode: Some(Scancode::E), repeat: false, .. } if rival_near => {
+                    let o = hp3_world::duel::club::offer(&mut vm);
+                    captain_offer = captaintalk::Offer::Duel {
+                        rival: o.rival.name.to_ascii_uppercase(),
+                        rank: o.rank,
+                        beans: o.prize.beans,
+                        cakes: o.prize.cakes,
+                        pasties: o.prize.pasties,
+                        champion: o.champion,
+                    };
+                    captain_talk.open = true;
+                }
                 Event::KeyDown { scancode: Some(sc), .. } if captain_talk.open => match sc {
                     Scancode::Y | Scancode::Return | Scancode::KpEnter => {
                         captain_talk.open = false;
-                        if matches!(captain_offer, captaintalk::Offer::Match(_)) {
-                            commands::push("quidditch");
+                        match captain_offer {
+                            captaintalk::Offer::Match(_) => commands::push("quidditch"),
+                            captaintalk::Offer::Duel { .. } => commands::push("duel"),
+                            captaintalk::Offer::SeasonOver => {}
                         }
                     }
                     Scancode::N | Scancode::Escape => captain_talk.open = false,
+                    // A duel against two or three at once.
+                    Scancode::_2 | Scancode::_3 | Scancode::Kp2 | Scancode::Kp3 if matches!(captain_offer, captaintalk::Offer::Duel { .. }) => {
+                        captain_talk.open = false;
+                        commands::push(if matches!(sc, Scancode::_2 | Scancode::Kp2) { "duel 2" } else { "duel 3" });
+                    }
                     _ => {}
                 },
                 // A click (on the phone a tap) on one of the answers' buttons answers as its key does.
@@ -820,11 +841,21 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                     match captain_talk.hit(x * scale, y * scale, width, height, &captain_offer) {
                         Some(captaintalk::Answer::Yes) => {
                             captain_talk.open = false;
-                            if matches!(captain_offer, captaintalk::Offer::Match(_)) {
-                                commands::push("quidditch");
+                            match captain_offer {
+                                captaintalk::Offer::Match(_) => commands::push("quidditch"),
+                                captaintalk::Offer::Duel { .. } => commands::push("duel"),
+                                captaintalk::Offer::SeasonOver => {}
                             }
                         }
                         Some(captaintalk::Answer::No) => captain_talk.open = false,
+                        Some(captaintalk::Answer::Two) => {
+                            captain_talk.open = false;
+                            commands::push("duel 2");
+                        }
+                        Some(captaintalk::Answer::Three) => {
+                            captain_talk.open = false;
+                            commands::push("duel 3");
+                        }
                         None => {}
                     }
                 }
@@ -1000,6 +1031,22 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
                         Some(t) => settings_view.open_tab(t, &current_map),
                         None => eprintln!("menu: unknown tab '{name}'"),
                     },
+                }
+                continue;
+            }
+            // `talk` (debugging): what E does next to the duelling club's rival.
+            if command.trim() == "talk" {
+                if hp3_world::duel::club::near(&mut vm) && hp3_world::world(&mut vm).duel.is_none() {
+                    let o = hp3_world::duel::club::offer(&mut vm);
+                    captain_offer = captaintalk::Offer::Duel {
+                        rival: o.rival.name.to_ascii_uppercase(),
+                        rank: o.rank,
+                        beans: o.prize.beans,
+                        cakes: o.prize.cakes,
+                        pasties: o.prize.pasties,
+                        champion: o.champion,
+                    };
+                    captain_talk.open = true;
                 }
                 continue;
             }
@@ -1281,7 +1328,10 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         if captain_talk.open {
             quads.extend(captain_talk.quads(width, height, &captain_offer));
         } else if captain_near {
-            quads.extend(captain_talk.prompt(width, height));
+            quads.extend(captain_talk.prompt(width, height, None));
+        } else if rival_near {
+            let name = hp3_world::duel::club::offer(&mut vm).rival.name.to_ascii_uppercase();
+            quads.extend(captain_talk.prompt(width, height, Some(&name)));
         }
         if quid_button {
             quads.extend(quidbutton::quads(width, height));

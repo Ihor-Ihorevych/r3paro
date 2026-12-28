@@ -517,6 +517,15 @@ pub fn lift_out_of_floor(vm: &mut Vm<'_>, a: ObjId) {
     set(vm, a, "Location", start);
 }
 
+/// Stands an actor that was put somewhere by hand on the floor under it (within `depth`), as a walking pawn comes to rest
+/// there. A pawn at rest looks at its floor only now and then, and one placed a few units up would hang there.
+pub fn stand_on_floor(vm: &mut Vm<'_>, a: ObjId, depth: f32) {
+    lift_out_of_floor(vm, a);
+    if let Some(floor) = floor_below(vm, a, depth) {
+        set(vm, a, "Location", value(floor.location));
+    }
+}
+
 /// The normal of the surface a pawn's box came down on. The box meets the edge or corner of a step or a bevelled
 /// tread as often as its flat top, and then reports a slanted normal; the surface it rests on is what lies under
 /// its middle, so a thin box dropped from `from` over the same depth tells it.

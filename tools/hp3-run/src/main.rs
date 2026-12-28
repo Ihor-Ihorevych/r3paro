@@ -6,6 +6,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use hp3_world::casttest;
+mod duelsmoke;
 mod itemcheck;
 mod langcheck;
 mod quidarena;
@@ -172,6 +173,8 @@ fn main() -> ExitCode {
         Some("items") if args.len() >= 4 => itemcheck::run(Path::new(&args[1]), &args[2], &args[3]),
         Some("lang") if args.len() >= 3 => langcheck::check(Path::new(&args[1]), &args[2], args.get(3).map(Path::new)),
         Some("quid-arena") if args.len() >= 2 => quidarena::run(&args[1..]).map(|()| ExitCode::SUCCESS).map_err(Into::into),
+        Some("duel-smoke") if args.len() >= 2 => duelsmoke::run(Path::new(&args[1]), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
+        Some("duel-scan") if args.len() >= 2 => duelsmoke::scan(Path::new(&args[1]), &args[2..]),
         Some("quid-smoke") if args.len() >= 2 => quidsmoke::run(Path::new(&args[1]), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         Some("quid-league") if args.len() >= 2 => quidleague::run(Path::new(&args[1]), args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1)),
         _ => {

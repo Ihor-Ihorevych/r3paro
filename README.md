@@ -7,7 +7,7 @@ puzzles, cutscenes, voices and music are the retail game's, not a remake.
 **It ships no game data.** You need your own retail copy of the PC game. R3paro is written clean-room
 (`CLEANROOM.md`) and licensed GPLv3. It supports Harry Potter 3 only.
 
-Version **0.5.5**. It is the engine behind Harry Potter 3 in
+Version **0.9.1**. It is the engine behind Harry Potter 3 in
 [Flipendo Droid](https://github.com/Ihor-Ihorevych/flipendo-droid) (Android), and it also runs on Windows.
 
 ## What works
@@ -18,11 +18,19 @@ Version **0.5.5**. It is the engine behind Harry Potter 3 in
   Draconifors, Lapifors, Spongify, the Patronus and more), spell lessons and challenges, jelly beans
   and chests, cauldrons, puzzles with movers and spinning platforms, creatures (Bundimuns, flying books, fire crabs,
   imps, Dementors) and their AI, and cutscenes (Enter skips any of them).
+- **A wizard duel** (ours, not in the retail game): the duel of Harry Potter 2 with HP3's spells. A rival waits by the wall
+  of the courtyard in the Grounds hub (`HP3_GroundsHub`): walk up, **E**, then **Y** to duel, **2** or **3** to fight
+  that many at once. Rictusempra hurts, Glacius freezes, Depulso is the shield that sends a spell back. A ladder of five
+  rivals with prizes (beans, cauldron cakes, pumpkin pasties), kept in `Save/Duel.txt`. See `docs/duel.md`.
 - **Look and sound**: static and baked lighting, terrain, sky, skeletal characters with layered animation,
   particle effects, the HUD and menus with the game's fonts (system fonts for other languages), Bink sound
   effects and dialogue, and Ogg music.
 - **Platforms**: Windows (desktop window, 60 fps) and Android arm64. On Android it runs inside Flipendo with
   its touch controls and settings panel. On the desktop, an optional launcher picks the game folder and starts the game.
+
+**Latest changes**: the duel above; characters stand on the floor instead of in it; cutscene fades are black (they went
+through teal); the arrival cutscene of the Grounds hub plays in the right order (Neville runs ahead, Harry is walked in);
+the front-end menu has no Quidditch button (the in-game menus keep it).
 
 Known gaps are in `docs/status.md` and `docs/ROADMAP.md`: no movie playback (Bink video), parts of the GUI
 (some list and slider widgets), and many values still need to be matched to the retail game by playing it.
@@ -72,7 +80,9 @@ cargo build --release -p hp3
 target\release\hp3.exe "C:\Games\HP3"
 ```
 
-A build without `--release` is far too slow to play. The first build takes several minutes.
+A build without `--release` is far too slow to play. The first build takes several minutes. To update, `git pull` and
+build again; if `hp3.exe` is still running the build cannot replace it, so close the game first. `cargo test --release
+-p hp3-world` runs the tests (no game data needed).
 
 ### Launcher (Windows, Linux, macOS)
 
@@ -119,6 +129,9 @@ controls and settings. You need Android 10 or newer, 64-bit, and about 1 GB free
 3. Start Flipendo: no permission is needed for that folder.
 4. On the start screen pick **Harry Potter 3**. If the game is somewhere else (an older `/sdcard/FlipendoHP3`, or an SD card),
    tap **Choose folder** and select it: Flipendo then asks for **All files access** once. The launcher remembers the folder.
+   To build the APK yourself, with this engine in it: clone this repository as `hp3-engine` next to a checkout of
+   flipendo-droid, `rustup target add aarch64-linux-android`, and run flipendo-droid's `android/build-apk.sh` (its README
+   has the rest). Its releases are built from this repository's default branch.
 5. Play: the left half of the screen is a floating stick, drag the right half to look around, the big button casts, the
    other buttons jump and use. Settings (the gear, top right) has the control layout, render scale, FPS limit and a debug menu with
    cheats and a level list.
@@ -138,7 +151,7 @@ controls and settings. You need Android 10 or newer, 64-bit, and about 1 GB free
 ## Controls (Windows)
 
 They are the game's own key bindings (read from its ini files): **W A S D** walk, **Space** jumps, the **mouse**
-looks and the **left button** casts, the **right button** jumps too, **Enter** uses things and skips cutscenes,
+looks and the **left button** casts (in a duel: hold to charge, let go to cast; **1 2 3** pick the spell, **Q** or **Shift** raises the shield), the **right button** jumps too, **Enter** uses things and skips cutscenes,
 **Tab** is the map, **Escape** opens the menu. Engine keys:
 
 | Key | |
@@ -146,6 +159,7 @@ looks and the **left button** casts, the **right button** jumps too, **Enter** u
 | F1 | free camera (WASD, mouse, Space / Ctrl, Shift) |
 | F5, F9 | quick save, quick load |
 | F11 | list of levels |
+| F12 | settings (graphics, cheats, the duel) |
 | G, F, H | debug movement: ghost, fly, walk |
 
 ## Options

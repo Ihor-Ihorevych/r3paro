@@ -156,19 +156,42 @@ impl Vm<'_> {
         if self.state_of(obj).is_none() {
             return Ok(());
         }
-        let Some((owner, pc)) = self.state_pc.remove(&obj) else { return Ok(()) };
-        let code = self.code(owner);
-        let locals = self.db.get(owner).defaults.clone();
-        let mut frame = Frame::new(owner, Some(obj), locals);
-        self.state_changed.remove(&obj);
-        match self.run_state_code(&code, &mut frame, pc)? {
-            RunEnd::Suspended(next) => {
-                // A GotoState from inside the code already set where to continue.
-                self.state_pc.entry(obj).or_insert((owner, next));
+        // A cutscene thread that moves to another state goes on with that state's code in the same turn, as the original does
+        // for every actor (up to four moves a turn). A thread that ends tells its cutscene so at once, and the cutscene's exit
+        // commands then reach the pawns before a cutscene started by that thread's last lines takes hold of them.
+        let moves = if self.is_a(obj, "KWCutController") { 4 } else { 0 };
+        for turn in 0..=moves {
+            let Some((owner, pc)) = self.state_pc.remove(&obj) else { return Ok(()) };
+            let code = self.code(owner);
+            let locals = self.db.get(owner).defaults.clone();
+            let mut frame = Frame::new(owner, Some(obj), locals);
+            self.state_changed.remove(&obj);
+            let sets = self.state_sets.get(&obj).copied().unwrap_or(0);
+            match self.run_state_code(&code, &mut frame, pc)? {
+                RunEnd::Suspended(next) => {
+                    // A GotoState from inside the code already set where to continue.
+                    self.state_pc.entry(obj).or_insert((owner, next));
+                }
+                RunEnd::Finished => {}
             }
-            RunEnd::Finished => {}
+            let moved = self.state_sets.get(&obj).copied().unwrap_or(0) != sets && !self.latent.contains_key(&obj);
+            if turn == moves || !moved || self.db.objects.get(obj).deleted || self.state_of(obj).is_none() {
+                break;
+            }
         }
         Ok(())
+    }
+
+    /// Whether the object's class is `class` or made from it.
+    pub fn is_a(&self, o: ObjId, class: &str) -> bool {
+        let mut c = self.db.objects.get(o).class;
+        while let Some(k) = c {
+            if self.db.names.get(self.db.get(k).name).eq_ignore_ascii_case(class) {
+                return true;
+            }
+            c = self.db.get(k).super_;
+        }
+        false
     }
 
     /// Clears a latent wait the world was handling (an animation finished, a move arrived).
@@ -189,7 +212,11 @@ pub fn register(vm: &mut Vm<'_>) {
             vm.goto_state(o, name_arg(a, 0), name_arg(a, 1))?;
             // A cutscene that starts takes hold of its pawns at once: an event starts it (a boss's defeat) and the pawns it needs
             // (that boss, which destroys itself in its own state code the same frame) must not get ahead of it.
-            if vm.db.names.get(name_arg(a, 0)).eq_ignore_ascii_case("Running") && is_cutscene(vm, o) {
+            // A cutscene started by a line of another cutscene's thread waits for its own turn, as in the original: that thread
+            // is on its last lines, and its cutscene's exit commands are meant for pawns not yet taken (the grounds' level
+            // start sends Neville on his way and only then does the courtyard scene take him).
+            let by_thread = vm.ticking.is_some_and(|t| vm.is_a(t, "KWCutController"));
+            if !by_thread && vm.db.names.get(name_arg(a, 0)).eq_ignore_ascii_case("Running") && is_cutscene(vm, o) {
                 vm.tick_state(o, 0.0)?;
             }
         }
@@ -240,12 +267,5 @@ pub fn register(vm: &mut Vm<'_>) {
 
 /// Whether the object is a cutscene (a `KWCutScene` or a class made from it).
 fn is_cutscene(vm: &Vm<'_>, o: ObjId) -> bool {
-    let mut class = vm.db.objects.get(o).class;
-    while let Some(c) = class {
-        if vm.db.names.get(vm.db.get(c).name).eq_ignore_ascii_case("KWCutScene") {
-            return true;
-        }
-        class = vm.db.get(c).super_;
-    }
-    false
+    vm.is_a(o, "KWCutScene")
 }

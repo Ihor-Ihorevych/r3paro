@@ -448,6 +448,9 @@ pub fn screen_flash(vm: &mut Vm<'_>, width: u32, height: u32) -> Vec<hp3_render:
     use hp3_render::overlay::{Blend, Quad};
     let Some(pc) = world(vm).player else { return Vec::new() };
     let scale = vec3(&get(vm, pc, "FlashScale"));
+    // The game's fades drive only the first component (`FlashScale.X = 1 - alpha`) and leave the other two at one: the
+    // original darkens the whole picture by it. Taken per channel it removed red alone and every fade went through teal.
+    let scale = if scale.y == 1.0 && scale.z == 1.0 { Vec3::splat(scale.x) } else { scale };
     let fog = vec3(&get(vm, pc, "FlashFog"));
     let rect = [0.0, 0.0, width as f32, height as f32];
     let mut out = Vec::new();

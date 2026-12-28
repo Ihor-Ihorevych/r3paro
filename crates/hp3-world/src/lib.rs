@@ -6,6 +6,7 @@
 pub mod anim;
 pub mod audio;
 pub mod debug_move;
+pub mod duel;
 pub mod character_switch;
 pub mod canvas;
 pub mod casttest;
@@ -165,6 +166,8 @@ pub struct World {
     /// Whether a level switch has already been refused for the running match, so it is logged once
     /// (`count_down_travel`). Never set on a level with no match.
     pub quidditch_travel_blocked: bool,
+    /// The wizard duel being fought in this level, if any (`duel::glue`). None on every level where nobody duels.
+    pub duel: Option<duel::glue::DuelMatch>,
 }
 
 /// The world stored in the VM. Panics if no level is loaded.
@@ -514,6 +517,8 @@ pub fn travel(vm: &mut Vm<'_>, url: &str) -> Result<Rc<Package>, VmError> {
     // it is stopped first, so the player travels as the pawn he walked in as and not as the broom pawn, and
     // the match's music stops. A no-op on every level with no match.
     quidditch::glue::stop(vm);
+    // Nor does a duel: the rival and the spells in flight belong to the level that is left.
+    duel::glue::abandon(vm);
     // What goes with the player: a restart keeps what came in with the level; otherwise, when the level asked
     // for items to travel (`bNextItems`), the player's pawn and its inventory are described.
     let restart = url.trim_start().to_ascii_uppercase().starts_with("?RESTART");
@@ -575,6 +580,8 @@ pub fn travel(vm: &mut Vm<'_>, url: &str) -> Result<Rc<Package>, VmError> {
         save::finish_load(vm, slot);
         // The saved level replaced the actors the load made, the captain among them: the one now standing is found again.
         quidditch::captain::relink(vm);
+        // So did the duelling club's rival.
+        duel::club::refresh(vm);
     }
     // Back from a Quidditch match: the return slot is done with, and a win is paid.
     quidditch::menu::after_level_ready(vm, url);
@@ -721,6 +728,7 @@ pub fn load_with(vm: &mut Vm<'_>, map: &Rc<Package>, config: hp3_core::Config, t
         quidditch: None,
         quidditch_gate: Default::default(),
         quidditch_travel_blocked: false,
+        duel: None,
         config,
     }));
     memprobe("world made");
@@ -909,6 +917,8 @@ pub fn load_with(vm: &mut Vm<'_>, map: &Rc<Package>, config: hp3_core::Config, t
     quidditch::glue::start_from_env(vm)?;
     // The Quidditch captain stands in the Grounds hub (nowhere else).
     quidditch::captain::spawn(vm);
+    // The duelling club's rival waits there too.
+    duel::club::refresh(vm);
     Ok(())
 }
 
@@ -961,6 +971,10 @@ pub fn player_view(vm: &mut Vm<'_>) -> Option<(glam::Vec3, [i32; 3], f32)> {
     // A Quidditch match is watched from its own chase camera, not from the game's camera actor (which knows
     // nothing about brooms). Every other level takes the view from the script, as before.
     if let Some(view) = quidditch::glue::view(vm) {
+        return Some(view);
+    }
+    // A duel is watched from behind Harry, straight up the lane.
+    if let Some(view) = duel::glue::view(vm) {
         return Some(view);
     }
     let pc = world(vm).player?;
@@ -1257,6 +1271,7 @@ pub fn tick(vm: &mut Vm<'_>, dt: f32) {
     let mut memo = std::mem::take(&mut world(vm).memo_tick);
     let pass = memo.begin(&mut vm.db.objects);
     for &a in &actors {
+        vm.ticking = None;
         let skip = match memo.get(&pass, &vm.db.objects, a) {
             Some(v) => v == 1,
             None => {
@@ -1291,6 +1306,7 @@ pub fn tick(vm: &mut Vm<'_>, dt: f32) {
             *v = Value::Bool(parity);
         }
         let tick_start = profile.then(std::time::Instant::now);
+        vm.ticking = Some(a);
         if !tick_is_invisible(vm, a) {
             fire(vm, a, "Tick", &mut [Value::Float(dt)]);
         }
@@ -1311,6 +1327,7 @@ pub fn tick(vm: &mut Vm<'_>, dt: f32) {
         }
         lap(vm, "actors: state code", &mut clock, profile);
         tick_timer(vm, a, dt);
+        vm.ticking = None;
         lap(vm, "actors: timer", &mut clock, profile);
         if let Some(s) = life_span
             && let Some(v) = vm.db.objects.values_mut_quiet(a).and_then(|v| v.get_mut(s))
@@ -1341,6 +1358,9 @@ pub fn tick(vm: &mut Vm<'_>, dt: f32) {
     // own simulation has it. A no-op on every level where no match is running.
     quidditch::glue::tick(vm, dt);
     mark(vm, "quidditch");
+    // A duel, likewise after the actors have moved: it puts the two duellists where its own rules have them.
+    duel::glue::tick(vm, dt);
+    mark(vm, "duel");
     touch::frame_pass(vm);
     mark(vm, "touching");
     anim::update_movement(vm, dt);
@@ -1544,9 +1564,16 @@ pub(crate) fn native_asset(map: &Package, index: usize, chain: &[String]) -> Opt
     hp3_assets::read_native(o.native_class, map, &mut r)?.ok()
 }
 
+/// What a bottom-aligned mesh is lowered by beyond its collision height, as in the original.
+const ALIGN_DROP: f32 = 2.5;
+/// A walking pawn of the original rests 1.9 to 2.4 above its floor and ours about 0.45: the meshes of walking actors are
+/// drawn higher by the difference, or every character stands that much deeper in the floor than the original shows it
+/// (shoes cut off at the ankle on flat ground).
+const FLOOR_GAP_SHORT: f32 = 1.7;
+
 /// Where a skeletal mesh's origin (its feet) is drawn relative to the actor's `Location`: `PrePivot` and
 /// `SavedPrePivot`, and for actors that align their bottom (`bAlignBottomAlways`, or `bAlignBottom` with
-/// `bCollideWorld`) a drop by the collision height, five more units while the actor has physics. Characters
+/// `bCollideWorld`) a drop by the collision height, 2.5 more while the actor has physics. Characters
 /// that do not align (Harry, Ron, Hermione) get the same drop from their `PrePivot` of -42.
 pub fn mesh_offset(vm: &mut Vm<'_>, a: ObjId) -> glam::Vec3 {
     let mut offset = rd_vec(vm, a, "PrePivot") + rd_vec(vm, a, "SavedPrePivot");
@@ -1563,9 +1590,23 @@ pub fn mesh_offset(vm: &mut Vm<'_>, a: ObjId) -> glam::Vec3 {
         let height = get(vm, a, "CollisionHeight").as_float();
         offset.z -= height - keep;
         if get(vm, a, "Physics").as_byte() != 0 {
-            // The extra drop (fitted on human-sized characters at 5; the original's own is 2.5) is a quarter of the collision height
-            // up to that: a cat 10 high that sat 5 too low sank into the train seat it lay on.
-            offset.z -= (height * 0.25).min(5.0);
+            // The original's extra drop of 2.5 (it makes up for the gap a walking pawn keeps over its floor), and a quarter of
+            // the collision height for the small: a cat 10 high that sat too low sank into the train seat it lay on.
+            offset.z -= (height * 0.25).min(ALIGN_DROP);
+        }
+    }
+    if rd(vm, a, "Physics").as_byte() == 1 {
+        offset.z += FLOOR_GAP_SHORT;
+        // Harry, Ron and Hermione place their feet with a `PrePivot` of -42 under a cylinder 38 high: four units under it, more than
+        // the 2.5 of everyone else, and their shoes stood in the ground to the laces. Their soles go as deep as an aligned
+        // character's and no deeper.
+        if !align && offset.z < 0.0 {
+            let height = get(vm, a, "CollisionHeight").as_float();
+            let sole = get(vm, a, "Mesh").as_obj().map_or(0.0, |m| anim::rest_bottom(vm, m));
+            let lowest = -height - (ALIGN_DROP - FLOOR_GAP_SHORT) - 0.8;
+            if (-3.0..=0.0).contains(&sole) && offset.z + sole < lowest && offset.z + sole > lowest - 6.0 {
+                offset.z = lowest - sole;
+            }
         }
     }
     offset

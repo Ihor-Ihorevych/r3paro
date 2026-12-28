@@ -223,6 +223,10 @@ impl Settings {
                 leaving("PLAY THE NEXT MATCH", "quidditch"),
                 leaving("LEAVE THE MATCH", "quidditch stop"),
                 row("LEAGUE TABLE (TO THE LOG)", "quidditch league"),
+                row("DUEL THE CLUB'S RIVAL (GROUNDS HUB)", "duel"),
+                row("PRACTICE DUEL, NO PRIZE (GROUNDS HUB)", "duel practice"),
+                row("LEAVE THE DUEL", "duel stop"),
+                row("DUELLING LADDER (TO THE LOG)", "duel ladder"),
             ],
             Tab::Levels => {
                 let state = self.story.checked_sub(1).and_then(|i| hp3_world::STORY_STATES.get(i)).map(|(s, _)| *s);

@@ -17,6 +17,23 @@ pub enum Offer {
     Match(String),
     /// The season is over (nothing is left to play).
     SeasonOver,
+    /// The duelling club's rival offers a duel: who they are, Harry's rank on the ladder, and what a win pays.
+    Duel { rival: String, rank: usize, beans: i32, cakes: i32, pasties: i32, champion: bool },
+}
+
+impl Offer {
+    /// Who is speaking, as the box's title.
+    fn speaker(&self) -> String {
+        match self {
+            Offer::Duel { rival, .. } => format!("{rival}, DUELLING CLUB"),
+            _ => "OLIVER, QUIDDITCH CAPTAIN".to_string(),
+        }
+    }
+
+    /// Whether saying yes starts something.
+    pub fn playable(&self) -> bool {
+        !matches!(self, Offer::SeasonOver)
+    }
 }
 
 /// What the player said.
@@ -24,6 +41,9 @@ pub enum Offer {
 pub enum Answer {
     Yes,
     No,
+    /// A duel against two, or three, at once.
+    Two,
+    Three,
 }
 
 pub struct CaptainTalk {
@@ -53,6 +73,23 @@ fn layout(width: u32, height: u32, offer: &Offer) -> Layout {
             wrap(&format!("Potter! The pitch is empty and the Snitch is restless. Fancy a match against {house}? I have put you down as Seeker, as ever."), cols),
             vec![(if cfg!(target_os = "android") { "PLAY THE MATCH" } else { "Y: PLAY THE MATCH" }, Answer::Yes), (if cfg!(target_os = "android") { "NOT NOW" } else { "N: NOT NOW" }, Answer::No)],
         ),
+        Offer::Duel { rank, beans, cakes, pasties, champion, .. } => {
+            let mut prize = format!("{beans} beans");
+            if *cakes > 0 {
+                prize.push_str(&format!(", {cakes} cauldron cake{}", if *cakes == 1 { "" } else { "s" }));
+            }
+            if *pasties > 0 {
+                prize.push_str(&format!(", {pasties} pumpkin past{}", if *pasties == 1 { "y" } else { "ies" }));
+            }
+            let said = if *champion {
+                format!("Back for more? You top the ladder, but I will duel you again. Beat me and {prize} are yours.")
+            } else {
+                format!("Fancy a duel? You are rank {rank} on the ladder. Rictusempra hurts, Glacius freezes, Depulso sends a spell back. Beat me and {prize} are yours.")
+            };
+            let said = format!("{said} Or take on two or three of us at once, for beans.");
+            let labels: [&'static str; 4] = if cfg!(target_os = "android") { ["DUEL", "VS TWO", "VS THREE", "NO"] } else { ["Y: DUEL", "2: VS 2", "3: VS 3", "N: NO"] };
+            (wrap(&said, cols), vec![(labels[0], Answer::Yes), (labels[1], Answer::Two), (labels[2], Answer::Three), (labels[3], Answer::No)])
+        }
         Offer::SeasonOver => (
             wrap("We have played every fixture this season. Well flown, Potter! Come back when the new term starts.", cols),
             vec![(if cfg!(target_os = "android") { "GOODBYE" } else { "N: GOODBYE" }, Answer::No)],
@@ -75,10 +112,15 @@ impl CaptainTalk {
     }
 
     /// The little prompt shown while the player is within reach and the box is shut.
-    pub fn prompt(&self, width: u32, height: u32) -> Vec<Quad> {
+    pub fn prompt(&self, width: u32, height: u32, rival: Option<&str>) -> Vec<Quad> {
         let mut out = Vec::new();
         let s = (height as f32 / 240.0).floor().max(2.0);
-        let label = if cfg!(target_os = "android") { "TAP TALK: THE QUIDDITCH CAPTAIN" } else { "E: TALK TO THE QUIDDITCH CAPTAIN" };
+        let who = match rival {
+            Some(name) => format!("{name}: A WIZARD DUEL"),
+            None => "THE QUIDDITCH CAPTAIN".to_string(),
+        };
+        let label = if cfg!(target_os = "android") { format!("TAP TALK: {who}") } else { format!("E: TALK TO {who}") };
+        let label = label.as_str();
         let w = label.len() as f32 * 6.0 * s;
         let (x, y) = (width as f32 * 0.5 - w * 0.5, height as f32 * 0.82);
         pixel(&mut out, x - 3.0 * s, y - 2.0 * s, w + 6.0 * s, 11.0 * s, [0.0, 0.0, 0.0, 0.7]);
@@ -96,13 +138,14 @@ impl CaptainTalk {
         let (s, line) = (l.s, l.line);
         pixel(&mut out, l.x - 2.0 * line, l.y - line, l.w + 4.0 * line, l.h + line, [0.0, 0.0, 0.0, 0.82]);
         pixel(&mut out, l.x - 2.0 * line, l.y - line, l.w + 4.0 * line, s, [0.8, 0.6, 0.2, 1.0]);
-        text(&mut out, "OLIVER, QUIDDITCH CAPTAIN", l.x, l.y, s, [1.0, 0.8, 0.35, 1.0]);
+        text(&mut out, &offer.speaker(), l.x, l.y, s, [1.0, 0.8, 0.35, 1.0]);
         for (i, t) in l.said.iter().enumerate() {
             text(&mut out, t, l.x, l.y + (i as f32 + 1.8) * line, s, [0.95, 0.95, 0.95, 1.0]);
         }
         for (label, answer, [bx, by, bw, bh]) in &l.buttons {
             let (fill, ink) = match answer {
                 Answer::Yes => ([0.12, 0.38, 0.14, 0.95], [0.75, 1.0, 0.75, 1.0]),
+                Answer::Two | Answer::Three => ([0.14, 0.2, 0.42, 0.95], [0.8, 0.88, 1.0, 1.0]),
                 Answer::No => ([0.38, 0.14, 0.12, 0.95], [1.0, 0.8, 0.75, 1.0]),
             };
             // A frame one font pixel wide around the button.
@@ -167,6 +210,8 @@ mod tests {
             assert_eq!(talk.hit(bx + bw * 0.5, by + bh * 0.5, w, h, &offer), Some(*answer));
         }
         assert_eq!(talk.hit(5.0, 5.0, w, h, &offer), None);
+        let duel = layout(w, h, &Offer::Duel { rival: "DRACO".to_string(), rank: 2, beans: 60, cakes: 2, pasties: 2, champion: false });
+        assert_eq!(duel.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), vec![Answer::Yes, Answer::Two, Answer::Three, Answer::No]);
         let over = layout(w, h, &Offer::SeasonOver);
         assert_eq!(over.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), vec![Answer::No]);
     }

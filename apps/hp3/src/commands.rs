@@ -76,6 +76,15 @@ pub fn run(vm: &mut Vm<'_>, command: &str, level: &mut Option<String>) {
         "level" => *level = arg.map(str::to_string),
         "cheat" => cheat(vm, arg.unwrap_or("")),
         "quidditch" => quidditch(vm, arg.unwrap_or(""), level),
+        "duel" => duel(vm, arg.unwrap_or("")),
+        // `keydown <key>` / `keyup <key>` (debugging, with HP3_COMMANDS): holds or lets go of a key as the keyboard would, by the
+        // name the ini's bindings use (`LeftMouse`, `A`, `Space`).
+        "keydown" | "keyup" => {
+            if let Some(key) = arg {
+                let input = &mut hp3_world::world(vm).input;
+                if verb == "keydown" { input.key_down(key) } else { input.key_up(key) }
+            }
+        }
         _ => eprintln!("command: unknown '{command}'"),
     }
 }
@@ -283,6 +292,46 @@ fn quidditch(vm: &mut Vm<'_>, what: &str, level: &mut Option<String>) {
             }
             None => eprintln!("quidditch: unknown '{house}' (next, Slytherin, Ravenclaw, Hufflepuff, stop, league)"),
         },
+    }
+}
+
+/// `duel` starts the duel against the rival who waits at the duelling club in the Grounds hub (what a yes in their talk box
+/// sends): it counts for the ladder and a win is paid. `duel practice` is the same duel with no ladder and no prize; `duel stop`
+/// calls a running duel off; `duel ladder` prints the ladder.
+fn duel(vm: &mut Vm<'_>, what: &str) {
+    use hp3_world::duel::{club, glue};
+    match what {
+        "" | "start" | "practice" => {
+            if !club::begin(vm, what != "practice") {
+                eprintln!("duel: no duel here (the club meets in {})", club::MAP);
+            }
+        }
+        "stop" | "leave" | "exit" => {
+            if hp3_world::world(vm).duel.is_none() {
+                eprintln!("duel: no duel is being fought, nothing to leave");
+            }
+            glue::stop(vm);
+        }
+        "ladder" | "table" => {
+            for line in club::report(vm) {
+                eprintln!("duel: {line}");
+            }
+        }
+        // `duel 2` / `duel 3`: against two or three of the club at once (not for the ladder; a win pays beans).
+        "2" | "two" | "pair" => drop(club::begin_group(vm, 2)),
+        "3" | "three" | "trio" => drop(club::begin_group(vm, 3)),
+        // `duel walls` (debugging): the walls around the rival's spot.
+        "walls" => {
+            let (at, _) = club::spot();
+            for line in club::scan_walls(vm, at) {
+                eprintln!("duel walls: {line}");
+            }
+        }
+        // `duel near` (debugging): Harry is put in front of the rival, as if he had walked up.
+        "near" => club::walk_up(vm),
+        // `duel anim:<sequence>` (debugging): both duellists play that animation.
+        other if other.starts_with("anim:") => glue::preview(vm, &other[5..]),
+        other => eprintln!("duel: unknown '{other}' (start, practice, stop, ladder)"),
     }
 }
 

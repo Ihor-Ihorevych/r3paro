@@ -229,7 +229,41 @@ pub fn apply(vm: &mut Vm<'_>, pc: ObjId, dt: f32) {
             }
         }
     }
+    // A duel is fought with the same keys: the move keys step and sidestep, the fire key charges and casts, the jump
+    // key takes the next spell and 1, 2 and 3 pick one. While it lasts the scripts get none of the input (Harry would
+    // walk off and cast his own spells), only the keys of the menu, the pause and the screenshot.
+    let dueling = world(vm).duel.is_some();
+    if dueling {
+        let axis = |name: &str| axes.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map_or(0.0, |(_, v)| *v);
+        // A move key held is 20 x 1200; a stick pushed part of the way is that share of it. The arrow keys count whole.
+        let whole = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+        let forward = (axis("aBaseY") / 24000.0 + whole(axis("aArrowUp"))).clamp(-1.0, 1.0);
+        let strafe = (axis("aStrafe") / 24000.0 + whole(axis("aArrowRight"))).clamp(-1.0, 1.0);
+        let jumps = |key: &String| input.commands(key).iter().any(|c| c.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("jump")));
+        let pick = input.pressed.iter().find_map(|k| match k.as_str() {
+            "1" => Some(crate::duel::sim::Spell::Rictusempra),
+            "2" => Some(crate::duel::sim::Spell::Glacius),
+            "3" => Some(crate::duel::sim::Spell::Depulso),
+            _ => None,
+        });
+        // The shield at once: C (the phone's character-switch button sends it), Q or Shift.
+        let shield = input.pressed.iter().any(|k| matches!(k.as_str(), "c" | "q" | "shift" | "lshift" | "rshift"));
+        let keys = crate::duel::sim::Keys { forward, strafe, cast: buttons.iter().any(|b| b.eq_ignore_ascii_case("bFire")), cycle: input.pressed.iter().any(jumps), pick, shield };
+        crate::duel::glue::feed_keys(vm, keys);
+        axes.clear();
+        buttons.clear();
+        counts.clear();
+    }
     for key in &input.pressed {
+        if dueling {
+            for cmd in input.commands(key) {
+                let first = cmd.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                if matches!(first.as_str(), "showmenu" | "pause" | "shot") {
+                    execs.push(cmd);
+                }
+            }
+            continue;
+        }
         if flies_the_broom(key) {
             if crate::envc::var_os("HP3_QUID_DEBUG").is_some() {
                 // The axis commands are not among the dropped ones: they are made in the loop above, as they

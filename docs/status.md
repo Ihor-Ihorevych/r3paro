@@ -123,8 +123,9 @@ Milestones are from the plan (M0 to M12).
   need a HUD that does not exist at that point and are skipped anyway).
 - **Characters stand on the floor** (cutscene "flying" fixed): a skeletal mesh's feet are at its origin, drawn at
   `Location + PrePivot + SavedPrePivot`; actors with `bAlignBottom` (and `bCollideWorld`) or `bAlignBottomAlways`
-  are lowered by their collision height, plus 5 while they have physics. Harry, Ron and Hermione do not align and
-  use a `PrePivot` of -42 instead. Before this every NPC hovered 43 units up.
+  are lowered by their collision height, plus 2.5 while they have physics. Harry, Ron and Hermione do not align and
+  use a `PrePivot` of -42 instead. Walking actors are drawn 1.7 higher (our pawns rest lower over the floor than the
+  original's) and the three heroes' soles go no deeper than the others'. Before this every NPC hovered 43 units up.
 - **Layered animation**: channels above 0 blend over the base pose on the bone named by `AnimBlendParams`, with
   `AnimBlendToAlpha` fades (the casting pose); `Falling` is sent when a script sets falling physics (jumping);
   walk and run cycles keep their root bone's horizontal position (no side-to-side sway).

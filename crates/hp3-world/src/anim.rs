@@ -281,11 +281,27 @@ pub fn strafe_turns(_vm: &mut Vm<'_>, _a: ObjId) -> Vec<(usize, glam::Mat4)> {
     Vec::new()
 }
 
-/// A whole-body turn for the drawn actor. None is needed now that the root bone's rotation is read as the animations
-/// store it; the identity stays so callers need no change.
-pub fn hang_correction(_vm: &mut Vm<'_>, _a: ObjId) -> glam::Mat4 {
-    glam::Mat4::IDENTITY
+/// A whole-body turn for the drawn actor: none, but for the player in a duel. HP3's sidestep runs turn the body
+/// toward the way it goes; a duellist keeps facing the rival, so the turn is taken back out, by as much as the
+/// sidestep is blended in. (`HP3_DUEL_SQUARE` sets the degrees, to try others.)
+pub fn hang_correction(vm: &mut Vm<'_>, a: ObjId) -> glam::Mat4 {
+    let Some(duel) = &world(vm).duel else { return glam::Mat4::IDENTITY };
+    if duel.harry != Some(a) {
+        return glam::Mat4::IDENTITY;
+    }
+    let mut alpha = |ci: usize| world(vm).anim.actors.get(&a).and_then(|x| x.channels.get(ci)).map_or(0.0, |c| c.alpha);
+    // (The step to the left turns the body less than the one to the right: the ready stance already leans that way.)
+    let side = alpha(MOVE_FIRST_CH + 3) - alpha(MOVE_FIRST_CH + 2) * 0.5;
+    if side.abs() < 1e-3 {
+        return glam::Mat4::IDENTITY;
+    }
+    let degrees = crate::envc::var("HP3_DUEL_SQUARE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(SIDESTEP_TURN);
+    let at = crate::physics::vec(&get(vm, a, "Location"));
+    glam::Mat4::from_translation(at) * glam::Mat4::from_rotation_z((degrees * side).to_radians()) * glam::Mat4::from_translation(-at)
 }
+
+/// How far (degrees) the sidestep run turns the body, as judged on the hero's `Run_Right` from behind.
+const SIDESTEP_TURN: f32 = 42.0;
 
 /// For the game log: a chest's mesh, its sequence and where each bone sits at the first and last frame.
 fn chest_probe(vm: &mut Vm<'_>, a: ObjId, set: &Rc<AnimSet>, seq: usize) {
@@ -874,7 +890,17 @@ fn drive_movement(vm: &mut Vm<'_>, a: ObjId, dt: f32) {
         let look = glam::Vec3::new(yaw.cos(), yaw.sin(), 0.0);
         let left = look.cross(glam::Vec3::Z).normalize_or_zero();
         let dir = accel.normalize_or_zero();
-        let (forward_pct, left_pct) = (look.dot(dir), left.dot(dir));
+        let (mut forward_pct, mut left_pct) = (look.dot(dir), left.dot(dir));
+        // A duellist sidesteps square to the lane: what is left of "forward" there is rounding in the lane's own
+        // direction, and it would blend a full forward run into the sidestep. (Elsewhere the test stays exact.)
+        if world(vm).duel.is_some() {
+            if forward_pct.abs() < 0.02 {
+                forward_pct = 0.0;
+            }
+            if left_pct.abs() < 0.02 {
+                left_pct = 0.0;
+            }
+        }
         let mut forward_sq: f32 = if forward_pct != 0.0 { 1.0 } else { 0.0 };
         let mut left_sq = left_pct * left_pct;
         if forward_sq > 0.0 && left_sq > 0.1 {
