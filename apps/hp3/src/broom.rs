@@ -8,11 +8,10 @@
 //!
 //! The overlay reports the stick and the two buttons through the natives below; `take` hands one frame of it
 //! to `hp3_world::quidditch::phone::feed_touch`, which is the same `pending_input` path the desktop's keys
-//! go down. Until an overlay is built that calls them, the broom layout's stick still steers through the
-//! relative mouse motion it already sends and its JUMP button still toggles the boost (`RightMouse`), so the
-//! match is playable either way; `TOUCHED` is what keeps the two from fighting over a frame.
-//!
-//! Nothing here does anything while no match is running: `set_on_broom(false)` forgets the lot.
+//! go down. The overlay reports its movement stick (the left half of the screen) all the time; the look drag and
+//! the wand stick on the right still steer through relative mouse motion while no finger is on it, and JUMP is
+//! still `RightMouse`. Off the broom the stick turns a creature the player flies (`hp3_world::input`), and on
+//! foot nothing reads it.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 

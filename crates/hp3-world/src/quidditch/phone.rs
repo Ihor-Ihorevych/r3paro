@@ -12,10 +12,11 @@ use super::touch::touch_input;
 
 /// This frame's steering from the phone's touch layout: the steering stick's deflection (`None`: no finger on
 /// it) and a tap of the JUMP button this frame, which reaches for the Snitch. It is used instead of the
-/// desktop's keys and mouse for the frame it is fed.
+/// desktop's keys and mouse for the frame it is fed. Without a finger on the stick the keys and the mouse keep the
+/// broom: the look drag on the other half of the screen is mouse motion.
 pub fn feed_touch(vm: &mut Vm<'_>, stick: Option<Vec2>, reach_tap: bool) {
     let Some(m) = crate::world(vm).quidditch.as_mut() else { return };
-    m.pending_touch = Some(touch_input(stick));
+    m.pending_touch = stick.map(|s| touch_input(Some(s)));
     m.pending_reach |= reach_tap;
     m.touch_seen = true;
 }

@@ -143,6 +143,17 @@ pub fn web_command(text: &str) {
     commands::push(text.to_string());
 }
 
+/// The page's touch movement stick: `x` to the right and `y` upwards, each -1..=1, and whether a finger is on it.
+#[cfg(not(target_os = "android"))]
+pub fn web_stick(x: f32, y: f32, down: bool) {
+    broom::set_stick(x, y, down);
+}
+
+/// Whether the phone's stick keeps its arrow keys (they steer a broom or a flying creature) instead of walking with W, A, S and D.
+fn arrows_steer() -> bool {
+    FLYING.load(std::sync::atomic::Ordering::Relaxed) || broom::on_broom()
+}
+
 /// The ini's name for a key.
 fn key_name(sc: Scancode) -> Option<String> {
     let name = sc.name();
@@ -155,14 +166,14 @@ fn key_name(sc: Scancode) -> Option<String> {
         Scancode::LShift | Scancode::RShift => "Shift".into(),
         Scancode::LCtrl | Scancode::RCtrl => "Ctrl".into(),
         Scancode::LAlt | Scancode::RAlt => "Alt".into(),
-        Scancode::Up if cfg!(target_os = "android") && !FLYING.load(std::sync::atomic::Ordering::Relaxed) => "W".into(),
-        Scancode::Down if cfg!(target_os = "android") && !FLYING.load(std::sync::atomic::Ordering::Relaxed) => "S".into(),
+        Scancode::Up if cfg!(target_os = "android") && !arrows_steer() => "W".into(),
+        Scancode::Down if cfg!(target_os = "android") && !arrows_steer() => "S".into(),
         Scancode::Up => "Up".into(),
         Scancode::Down => "Down".into(),
         // On the phone the movement stick sends the arrow keys: they act as W, A, S and D, so forward and sideways go
         // together (the arrow keys' own forward is a separate axis that does not mix with strafing).
-        Scancode::Left if cfg!(target_os = "android") && !FLYING.load(std::sync::atomic::Ordering::Relaxed) => "A".into(),
-        Scancode::Right if cfg!(target_os = "android") && !FLYING.load(std::sync::atomic::Ordering::Relaxed) => "D".into(),
+        Scancode::Left if cfg!(target_os = "android") && !arrows_steer() => "A".into(),
+        Scancode::Right if cfg!(target_os = "android") && !arrows_steer() => "D".into(),
         Scancode::Left => "Left".into(),
         Scancode::Right => "Right".into(),
         Scancode::PageUp => "PageUp".into(),
@@ -260,7 +271,7 @@ impl PerfStats {
     }
 }
 
-/// True while the player rides the hippogriff: the stick then steers (turns and banks) instead of walking and strafing.
+/// True while the player flies a creature (Buckbeak, the dragon, the chicken): the stick then steers (turns and banks) instead of walking and strafing.
 static FLYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True while the player controls a creature (the rabbit, the dragon): on the phone the jump button then also ends it,
@@ -279,7 +290,7 @@ fn is_jump_key(name: &str) -> bool {
 
 fn player_flying(vm: &mut Vm<'_>) -> bool {
     let Some(pc) = hp3_world::world(vm).player else { return false };
-    vm.state_of(pc).is_some_and(|st| vm.db.names.get(vm.db.get(st).name).starts_with("PlayerFlapping"))
+    hp3_world::input::flies_creature(vm, pc)
 }
 
 /// Whether the player rides Buckbeak (the controller is in `PlayerFlappingHippo`, which a flying creature like the chicken does not use).
@@ -1055,8 +1066,15 @@ pub fn run(root: &Path, map: Option<&str>) -> Result<(), Box<dyn std::error::Err
         // A Quidditch match: the phone's touch layout flies the broom (its stick and buttons come in through
         // `broom`), and the frames it is taking set the match's budget. Both are nothing on every other
         // level, where no match is running.
+        // Off the broom the same stick turns a creature the player flies (`hp3_world::input`).
+        let touch = broom::take();
+        {
+            let input = &mut hp3_world::world(&mut vm).input;
+            input.touch = cfg!(target_os = "android") || touch.is_some();
+            input.touch_stick = touch.as_ref().and_then(|t| t.stick).map(|s| (s.x, s.y));
+        }
         if hp3_world::world(&mut vm).quidditch.is_some() {
-            if let Some(t) = broom::take() {
+            if let Some(t) = touch {
                 hp3_world::quidditch::phone::feed_touch(&mut vm, t.stick, t.reach_tap);
             }
             hp3_world::quidditch::phone::feed_frame_ms(&mut vm, avg_frame_ms);

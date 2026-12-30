@@ -988,6 +988,21 @@ for (dx, dy) in [(0.0f32, -20.0f32), (0.0, -22.0), (0.0, -24.0), (0.0, -26.0), (
                 hp3_world::world(&mut vm).input.mouse_move(d[0], d[1]);
             }
         }
+        // HP3_STICK=<x>,<y>@<from>-<to>: the phone's movement stick held there over a span (x right, y up, -1..1).
+        if let Ok(spec) = std::env::var("HP3_STICK")
+            && let Some((at, span)) = spec.split_once('@')
+        {
+            let d: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            let (from, to) = span.split_once('-').unwrap_or((span, "4294967295"));
+            let on = d.len() == 2 && (from.parse().unwrap_or(0)..=to.parse().unwrap_or(u32::MAX)).contains(&frame);
+            let stick = on.then(|| (d[0], d[1]));
+            let input = &mut hp3_world::world(&mut vm).input;
+            input.touch = true;
+            input.touch_stick = stick;
+            if hp3_world::world(&mut vm).quidditch.is_some() {
+                hp3_world::quidditch::phone::feed_touch(&mut vm, stick.map(|(x, y)| glam::Vec2::new(x, y)), false);
+            }
+        }
         // HP3_WALKABOUT=<tick>: from then on hold forward and sweep the camera, measuring how the player gets on.
         if let Some(start) = walkabout_from
             && frame >= start

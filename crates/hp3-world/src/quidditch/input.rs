@@ -14,7 +14,7 @@ use super::flight::BroomInput;
 /// The broom keys of one frame. Everything but `reach` is "held now"; `reach` is a tap *this frame*, an edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct KeyState {
-    /// `Left`: turn left, the way `BroomState.yaw` grows.
+    /// `Left`: turn left, the way `BroomState.yaw` falls (Unreal's yaw runs clockwise seen from above).
     pub left: bool,
     /// `Right`: turn right.
     pub right: bool,
@@ -40,11 +40,10 @@ const MOUSE_GAIN: f32 = 0.003;
 pub fn desktop_input(keys: &KeyState, mouse: (f32, f32), invert_pitch: bool) -> BroomInput {
     let held = |on: bool| -> f32 { if on { 1.0 } else { 0.0 } };
     let pixels = |v: f32| if v.is_finite() { v * MOUSE_GAIN } else { 0.0 };
-    // At the owner's word the yaw is the opposite way round to the game's own mouse look (the mouse to the
-    // right turns the broom left: yaw rises) and the pitch is the game's own (moving the mouse up, a negative
-    // y as the app reports it, pulls the nose up). The keys are the same two axes as a rate (left/up as
-    // before), so flying with the keyboard alone still works.
-    let yaw = (held(keys.left) - held(keys.right)).clamp(-1.0, 1.0);
+    // The mouse to the right turns the broom right: yaw rises, since Unreal's yaw runs clockwise seen from
+    // above. Moving the mouse up (a negative y as the app reports it) pulls the nose up. The keys are the same
+    // two axes as a rate, the same way round, so flying with the keyboard alone works.
+    let yaw = (held(keys.right) - held(keys.left)).clamp(-1.0, 1.0);
     let pitch = (held(keys.up) - held(keys.down)).clamp(-1.0, 1.0);
     let look_yaw = pixels(mouse.0);
     let look_pitch = -pixels(mouse.1);
@@ -85,9 +84,10 @@ mod tests {
         assert_eq!((up.pitch, down.pitch), (0.0, 0.0), "the mouse is a look, not a stick");
         // Steering: the keys and the mouse both turn the broom the same way round, the keys as a rate and the
         // mouse as this frame's angle.
-        assert!(desktop_input(&KeyState { left: true, ..none }, (0.0, 0.0), false).yaw > 0.0);
+        assert!(desktop_input(&KeyState { left: true, ..none }, (0.0, 0.0), false).yaw < 0.0);
+        assert!(desktop_input(&KeyState { right: true, ..none }, (0.0, 0.0), false).yaw > 0.0);
         let right = desktop_input(&none, (10.0, 0.0), false);
-        assert!(right.look_yaw > 0.0 && right.yaw == 0.0, "the mouse to the right turns left (inverted): {right:?}");
+        assert!(right.look_yaw > 0.0 && right.yaw == 0.0, "the mouse to the right turns right, as the key does: {right:?}");
         assert!((right.look_yaw - 10.0 * MOUSE_GAIN).abs() < 1e-6, "{right:?}");
         // Twice the motion is twice the angle: nothing saturates, and a flick is a flick.
         let far = desktop_input(&none, (20.0, 0.0), false);

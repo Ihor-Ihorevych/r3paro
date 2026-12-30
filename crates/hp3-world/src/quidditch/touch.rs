@@ -25,9 +25,9 @@ pub fn touch_input(stick: Option<Vec2>) -> BroomInput {
         if m <= DEADZONE { 0.0 } else { v.signum() * ((m.min(1.0) - DEADZONE) / (1.0 - DEADZONE)) }
     };
     BroomInput {
-        // The stick to the right turns right, which is where yaw falls, exactly as the mouse does on the
-        // desktop. These are the look-rate axes, not the broom's own turn rate (`flight::step`).
-        yaw: -axis(knob.x),
+        // The stick to the right turns right, which is where yaw rises (Unreal's yaw runs clockwise seen from
+        // above), exactly as the mouse does. These are the look-rate axes, not the broom's own turn rate (`flight::step`).
+        yaw: axis(knob.x),
         pitch: axis(knob.y),
         ..BroomInput::default()
     }
@@ -120,6 +120,6 @@ mod tests {
         assert!(stick.press(1, Vec2::ZERO));
         stick.drag(1, Vec2::new(1000.0, 0.0));
         assert_eq!(stick.offset(), Some(Vec2::X));
-        assert_eq!(touch_input(stick.offset()).yaw, -1.0, "full right turns right");
+        assert_eq!(touch_input(stick.offset()).yaw, 1.0, "full right turns right: yaw rises, as in the game's own TurnRight");
     }
 }

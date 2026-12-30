@@ -1,5 +1,11 @@
 # Left-handed Buckbeak flight (Android touch overlay)
 
+> **Superseded (2026-12-30).** Both halves of the screen steer now, for everyone: the overlay reports its movement stick
+> (`nativeSetBroomStick`, `apps/hp3/src/broom.rs`), which steers the Quidditch broom (`quidditch::touch`) and turns the creatures the
+> player flies (`creature_steer` in `crates/hp3-world/src/input.rs`); the right half is the look drag as before. Try it headless with
+> `HP3_STICK=<x>,<y>@<from>-<to>` in `hp3-run`. The switch below also never came on for Buckbeak: riding him the controller is in
+> `PlayerFlapping`, not `PlayerFlappingHippo`.
+
 The phone's touch controls are drawn by the Java overlay in the **flipendo-droid** repo
 (`android/java/io/github/flipendo/spike/FlipendoActivity.java`, `class Overlay`), not by this engine. A touch that starts on the
 left half of the screen becomes the movement stick, one on the right half the look drag. This engine now tells the overlay when

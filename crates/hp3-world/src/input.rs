@@ -24,6 +24,32 @@ pub struct Input {
     mouse: (f32, f32),
     /// Keys a gamepad stick holds at part strength (0..1), by the key's lower-case ini name.
     analog: HashMap<String, f32>,
+    /// The player steers with a touch screen: the movement stick (or the arrow buttons) turns a creature he flies.
+    pub touch: bool,
+    /// Where the touch movement stick stands, x to the right and y upwards, each -1..=1 (`None`: no finger on it).
+    pub touch_stick: Option<(f32, f32)>,
+}
+
+/// How fast the touch stick turns a flying creature at full tilt, in mouse pixels a second: about a quarter turn a second.
+const CREATURE_TURN: f32 = 1200.0;
+/// How far from its middle the stick counts as nothing.
+const CREATURE_DEADZONE: f32 = 0.15;
+
+/// The mouse motion that stands for the touch stick while the player flies a creature (the dragon, Buckbeak, the chicken). The
+/// game's own arrow keys turn them by about a degree a second, which on a phone is a stick that does nothing. Sideways turns;
+/// up and down tilt only a creature that pitches, because for the others the arrow keys set the speed.
+fn creature_steer(stick: (f32, f32), pitches: bool, dt: f32) -> (f32, f32) {
+    let axis = |v: f32| {
+        let m = if v.is_finite() { v.abs().min(1.0) } else { 0.0 };
+        if m <= CREATURE_DEADZONE { 0.0 } else { v.signum() * (m - CREATURE_DEADZONE) / (1.0 - CREATURE_DEADZONE) }
+    };
+    let turn = CREATURE_TURN * dt;
+    (axis(stick.0) * turn, if pitches { -axis(stick.1) * turn } else { 0.0 })
+}
+
+/// Whether the player flies a creature (the controller is in `PlayerFlapping` or `PlayerFlappingHippo`).
+pub fn flies_creature(vm: &Vm<'_>, pc: ObjId) -> bool {
+    vm.state_of(pc).is_some_and(|st| vm.db.names.get(vm.db.get(st).name).starts_with("PlayerFlapping"))
 }
 
 /// Parses `(Command="...",Alias=Name)`.
@@ -111,6 +137,12 @@ impl Input {
         self.mouse.1 += dy;
     }
 
+    /// The arrow keys held now, as a stick at full tilt.
+    fn arrows(&self) -> (f32, f32) {
+        let held = |k: &str| if self.held.contains(k) { 1.0 } else { 0.0 };
+        (held("right") - held("left"), held("up") - held("down"))
+    }
+
     /// The commands a key runs, aliases expanded, split at `|`.
     fn commands(&self, key: &str) -> Vec<String> {
         let mut out = Vec::new();
@@ -168,7 +200,12 @@ fn param(words: &[&str], name: &str) -> Option<f32> {
 /// the commands of the keys pressed since the last tick.
 pub fn apply(vm: &mut Vm<'_>, pc: ObjId, dt: f32) {
     let dt = dt.max(1.0 / 240.0);
-    let input = std::mem::take(&mut world(vm).input);
+    let mut input = std::mem::take(&mut world(vm).input);
+    if input.touch && flies_creature(vm, pc) {
+        let pitches = get(vm, pc, "Pawn").as_obj().is_some_and(|p| get(vm, p, "bAllowPitch").as_bool());
+        let (dx, dy) = creature_steer(input.touch_stick.unwrap_or_else(|| input.arrows()), pitches, dt);
+        input.mouse_move(dx, dy);
+    }
     let mut axes: HashMap<String, f32> = HashMap::default();
     let mut buttons: HashSet<String> = HashSet::default();
     let mut counts: HashSet<String> = HashSet::default();
@@ -425,5 +462,45 @@ pub fn key_name(code: u32) -> &'static str {
         239 => "MouseWheelUp",
         240 => "MouseWheelDown",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_touch_stick_turns_a_creature_the_way_it_points() {
+        let (right, _) = creature_steer((1.0, 0.0), false, 0.5);
+        assert!((right - CREATURE_TURN * 0.5).abs() < 1e-3, "{right}");
+        assert_eq!(creature_steer((-1.0, 0.0), false, 0.5).0, -right);
+        let half = creature_steer((0.5, 0.0), false, 0.5).0;
+        assert!(half > 0.0 && half < right * 0.5, "a small tilt turns gently: {half}");
+        assert_eq!(creature_steer((3.0, 0.0), false, 0.5).0, right, "past the rim is full tilt");
+    }
+
+    #[test]
+    fn a_resting_thumb_does_not_steer() {
+        assert_eq!(creature_steer((0.1, -0.1), true, 0.5), (0.0, 0.0));
+        assert_eq!(creature_steer((f32::NAN, f32::INFINITY), true, 0.5), (0.0, 0.0));
+    }
+
+    #[test]
+    fn up_and_down_tilt_only_a_creature_that_pitches() {
+        assert_eq!(creature_steer((0.0, 1.0), false, 0.5).1, 0.0);
+        // The app reports the mouse with y downwards: up is negative.
+        assert!(creature_steer((0.0, 1.0), true, 0.5).1 < 0.0);
+        assert!(creature_steer((0.0, -1.0), true, 0.5).1 > 0.0);
+    }
+
+    #[test]
+    fn the_arrow_buttons_are_a_stick_at_full_tilt() {
+        let mut input = Input::default();
+        input.key_down("Left");
+        input.key_down("Up");
+        assert_eq!(input.arrows(), (-1.0, 1.0));
+        input.key_up("Left");
+        input.key_up("Up");
+        assert_eq!(input.arrows(), (0.0, 0.0));
     }
 }

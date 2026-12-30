@@ -18,6 +18,14 @@ pub extern "C" fn flipendo_raw_mouse(dx: i32, dy: i32) {
     }
 }
 
+/// The page's touch movement stick, which steers the broom and the creatures the player flies: `x` to the right and `y` upwards,
+/// each -1..=1, and whether a finger is on it.
+#[cfg(target_os = "emscripten")]
+#[unsafe(no_mangle)]
+pub extern "C" fn flipendo_set_stick(x: f32, y: f32, down: i32) {
+    hp3app::web_stick(x, y, down != 0);
+}
+
 /// The page's frame rate slider.
 #[cfg(target_os = "emscripten")]
 #[unsafe(no_mangle)]
