@@ -21,6 +21,7 @@ pub mod input;
 pub mod movie;
 pub mod interactions;
 pub mod interpolation;
+pub mod linebreak;
 pub mod lipsync;
 pub mod memo;
 pub mod natives;

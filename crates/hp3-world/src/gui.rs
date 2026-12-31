@@ -279,7 +279,7 @@ fn style_text(vm: &mut Vm<'_>, style: ObjId, state: u8, r: [f32; 4], just: u8, t
 fn draw_text(vm: &mut Vm<'_>, font: ObjId, text: &str, r: [f32; 4], just: u8, color: [u8; 4]) {
     let (w, h) = canvas::measure(vm, font, text);
     // Text wider than its box wraps onto lines centered vertically as a block, instead of running off the screen.
-    if w > r[2] && r[2] > 0.0 && text.contains(' ') {
+    if w > r[2] && r[2] > 0.0 && crate::linebreak::pieces(text).len() > 1 {
         let lines = canvas::wrap_in_font(vm, font, text, r[2]);
         let top = r[1] + (r[3] - h * lines.len() as f32) / 2.0;
         for (i, l) in lines.iter().enumerate() {

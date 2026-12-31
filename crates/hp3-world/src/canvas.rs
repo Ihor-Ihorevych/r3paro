@@ -12,7 +12,7 @@ use hp3_assets::Asset;
 use hp3_script::fx::FxHashMap as HashMap;
 use hp3_script::{ObjId, Value, Vm};
 
-use crate::{fire, get, set, world};
+use crate::{fire, get, linebreak, set, world};
 
 /// Unreal canvas styles.
 pub const STY_NORMAL: u8 = 1;
@@ -192,26 +192,12 @@ fn text_size(vm: &mut Vm<'_>, canvas: ObjId, text: &str) -> (f32, f32) {
     }
 }
 
-/// Splits text into lines no wider than `width`, at spaces (and at `eol` markers).
+/// Splits text into lines no wider than `width` where `linebreak` allows it (and at `eol` markers).
 fn wrap(vm: &mut Vm<'_>, canvas: ObjId, text: &str, width: f32, eol: &str) -> Vec<String> {
     let Some(font) = canvas_font(vm, canvas) else { return vec![text.to_string()] };
     let s = text_scale(vm, canvas);
-    let mut out = Vec::new();
     let paragraphs: Vec<&str> = if eol.is_empty() { vec![text] } else { text.split(eol).collect() };
-    for para in paragraphs {
-        let mut line = String::new();
-        for word in para.split(' ') {
-            let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && font.width(&candidate) * s > width {
-                out.push(std::mem::take(&mut line));
-                line = word.to_string();
-            } else {
-                line = candidate;
-            }
-        }
-        out.push(line);
-    }
-    out
+    paragraphs.into_iter().flat_map(|p| linebreak::wrap(p, width, |t| font.width(t) * s)).collect()
 }
 
 /// A tile with an explicit color and style (GUI drawing, which does not go through the canvas state).
@@ -232,25 +218,13 @@ pub fn tile(vm: &mut Vm<'_>, material: Option<ObjId>, rect: [f32; 4], uv: [f32; 
     });
 }
 
-/// Width and height of a line of text in a font object.
-/// Splits text into lines no wider than `width` pixels in a font object, at spaces.
+/// Splits text into lines no wider than `width` pixels in a font object, where `linebreak` allows it.
 pub fn wrap_in_font(vm: &mut Vm<'_>, font: ObjId, text: &str, width: f32) -> Vec<String> {
     let Some(f) = font_info(vm, font) else { return vec![text.to_string()] };
-    let mut out = Vec::new();
-    let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if !line.is_empty() && f.width(&candidate) > width {
-            out.push(std::mem::take(&mut line));
-            line = word.to_string();
-        } else {
-            line = candidate;
-        }
-    }
-    out.push(line);
-    out
+    linebreak::wrap(text, width, |t| f.width(t))
 }
 
+/// Width and height of a line of text in a font object.
 pub fn measure(vm: &mut Vm<'_>, font: ObjId, text: &str) -> (f32, f32) {
     match font_info(vm, font) {
         Some(f) => (f.width(text), f.height),

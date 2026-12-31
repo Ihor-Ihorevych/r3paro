@@ -6,6 +6,7 @@
 //! paths); `HP3_FONT` names a font file to use instead. Sizes are scaled from 600 lines to the screen;
 //! NOT yet matched to HP3's text sizes.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use hp3_assets::font::{Font, Glyph};
@@ -16,7 +17,8 @@ use hp3_script::{ObjId, Vm};
 use crate::world;
 
 /// Characters every native font carries: printable ASCII, Latin-1 and Latin Extended-A (Latvian), Cyrillic with
-/// Ukrainian's Ґ, common punctuation, and Georgian when that is the language.
+/// Ukrainian's Ґ, common punctuation, and Georgian when that is the language. Chinese (zhs) adds the characters its
+/// texts use (`chinese_used`).
 pub fn charset(language: &str) -> Vec<char> {
     let mut v: Vec<char> =
         (0x20u32..0x7f).chain(0xa0..0x180).chain(0x400..0x460).chain(0x490..0x492).filter_map(char::from_u32).collect();
@@ -27,8 +29,36 @@ pub fn charset(language: &str) -> Vec<char> {
     v
 }
 
-/// Fonts that fill in what the main one lacks (Georgian letters), in the order they are tried.
-fn fallback_files(language: &str) -> Vec<Vec<u8>> {
+/// The Chinese characters in the texts of a language (`<System>/*.<language>`): rasterizing only these keeps a font on
+/// one page.
+fn chinese_used(system: &Path, language: &str) -> Vec<char> {
+    let mut used = std::collections::BTreeSet::new();
+    for path in std::fs::read_dir(system).into_iter().flatten().flatten().map(|e| e.path()) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(language))
+            && let Ok(data) = std::fs::read(&path)
+        {
+            used.extend(String::from_utf8_lossy(&data).chars().filter(|&c| crate::linebreak::is_wide(c)));
+        }
+    }
+    used.into_iter().collect()
+}
+
+/// Fonts that fill in what the main one lacks (Georgian letters, Chinese characters), in the order they are tried.
+fn fallback_files(language: &str, system: &Path) -> Vec<Vec<u8>> {
+    if language == "zhs" {
+        // The launcher puts the font next to the texts, the browser build in /fonts; the rest are the system's own. One is enough.
+        let windows = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let candidates = [
+            system.join("NotoSansSC-Regular.ttf"),
+            "/fonts/NotoSansSC-Regular.ttf".into(),
+            format!("{windows}\\Fonts\\msyh.ttc").into(),
+            format!("{windows}\\Fonts\\simhei.ttf").into(),
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".into(),
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".into(),
+            "/system/fonts/NotoSansCJK-Regular.ttc".into(),
+        ];
+        return candidates.iter().find_map(|p: &PathBuf| std::fs::read(p).ok()).into_iter().collect();
+    }
     if language != "geo" {
         return Vec::new();
     }
@@ -84,6 +114,8 @@ pub struct NativeFonts {
     /// Images of textures made at run time, by texture object.
     pub images: HashMap<ObjId, Rc<Image>>,
     by_name: HashMap<(String, u32), Option<ObjId>>,
+    /// The language's fallback fonts and the characters its texts add, read once for all sizes.
+    extra: Option<Rc<(Vec<fontdue::Font>, Vec<char>)>>,
 }
 
 /// A font object for a system font family at `px` pixels (cached).
@@ -102,30 +134,51 @@ fn rasterize(vm: &mut Vm<'_>, family: &str, px: u32) -> Option<ObjId> {
     let data = font_file(family)?;
     let face = fontdue::Font::from_bytes(data, fontdue::FontSettings::default()).ok()?;
     let language = world(vm).config.language.clone();
-    let fallbacks: Vec<fontdue::Font> =
-        fallback_files(&language).into_iter().filter_map(|d| fontdue::Font::from_bytes(d, fontdue::FontSettings::default()).ok()).collect();
+    let chinese = language == "zhs";
+    let extra = match world(vm).native_fonts.extra.clone() {
+        Some(e) => e,
+        None => {
+            let system = world(vm).config.system.clone();
+            let parse = |d| fontdue::Font::from_bytes(d, fontdue::FontSettings::default()).ok();
+            let fonts = fallback_files(&language, &system).into_iter().filter_map(parse).collect();
+            let e = Rc::new((fonts, if chinese { chinese_used(&system, &language) } else { Vec::new() }));
+            world(vm).native_fonts.extra = Some(e.clone());
+            e
+        }
+    };
+    let (fallbacks, used) = (&extra.0, &extra.1);
     let size = px as f32;
     let line = face.horizontal_line_metrics(size)?;
     let height = (line.ascent - line.descent).ceil().max(1.0) as i32;
     // Each glyph gets a cell as wide as its advance and as tall as the line, the bitmap at its offsets.
-    const WIDTH: i32 = 1024;
-    let chars = charset(&language);
+    let page_width: i32 = if chinese { 2048 } else { 1024 };
+    let mut chars = charset(&language);
+    chars.extend(used);
     let mut cells = Vec::new();
     let (mut x, mut y) = (0i32, 0i32);
     for &c in &chars {
         // A letter the main font lacks comes from the first fallback that has it.
-        let source = std::iter::once(&face).chain(&fallbacks).find(|f| f.lookup_glyph_index(c) != 0).unwrap_or(&face);
+        // Chinese dashes and ellipses come from the Chinese font, which sets them on the middle of the line.
+        let own_first = !(chinese && matches!(c, '—' | '…' | '·'));
+        let main = std::iter::once(&face);
+        let source = if own_first {
+            main.chain(fallbacks).find(|f| f.lookup_glyph_index(c) != 0)
+        } else {
+            fallbacks.iter().chain(main).find(|f| f.lookup_glyph_index(c) != 0)
+        };
+        let source = source.unwrap_or(&face);
         let (m, bitmap) = source.rasterize(c, size);
         let advance = m.advance_width.round().max(1.0) as i32;
-        if x + advance > WIDTH {
+        if x + advance > page_width {
             x = 0;
             y += height + 1;
         }
         cells.push((c, x, y, advance, m, bitmap));
         x += advance + 1;
     }
-    let atlas_h = ((y + height + 1) as u32).next_power_of_two() as i32;
-    let mut rgba = vec![0u8; (WIDTH * atlas_h * 4) as usize];
+    // A page of Chinese is big enough for the rounding up to matter.
+    let atlas_h = if chinese { (y + height + 1 + 3) & !3 } else { ((y + height + 1) as u32).next_power_of_two() as i32 };
+    let mut rgba = vec![0u8; (page_width * atlas_h * 4) as usize];
     let mut glyphs = Vec::new();
     let mut remap = Vec::new();
     for (c, cx, cy, advance, m, bitmap) in cells {
@@ -134,10 +187,10 @@ fn rasterize(vm: &mut Vm<'_>, family: &str, px: u32) -> Option<ObjId> {
         for by in 0..m.height {
             for bx in 0..m.width {
                 let (px_, py_) = (ox + bx as i32, oy + by as i32);
-                if px_ < 0 || py_ < 0 || px_ >= WIDTH || py_ >= atlas_h {
+                if px_ < 0 || py_ < 0 || px_ >= page_width || py_ >= atlas_h {
                     continue;
                 }
-                let i = ((py_ * WIDTH + px_) * 4) as usize;
+                let i = ((py_ * page_width + px_) * 4) as usize;
                 rgba[i..i + 4].copy_from_slice(&[255, 255, 255, bitmap[by * m.width + bx]]);
             }
         }
@@ -151,7 +204,7 @@ fn rasterize(vm: &mut Vm<'_>, family: &str, px: u32) -> Option<ObjId> {
     let name = vm.db.names.intern(&format!("NativeFont_{family}_{px}"));
     let font_obj = vm.new_object(font_class, name);
     let page = vm.new_object(tex_class, name);
-    let image = Image { width: WIDTH as u32, height: atlas_h as u32, rgba, masked: false, translucent: false };
+    let image = Image { width: page_width as u32, height: atlas_h as u32, rgba, masked: false, translucent: false };
     let nf = &mut world(vm).native_fonts;
     nf.images.insert(page, Rc::new(image));
     nf.fonts.insert(font_obj, Rc::new((font, page)));
@@ -171,12 +224,12 @@ pub fn register_image(vm: &mut Vm<'_>, name: &str, image: Image) -> Option<ObjId
 /// Whether the configured language draws its text with system fonts (its script is missing from HP3's
 /// bitmap fonts).
 pub fn need_sap_font(vm: &mut Vm<'_>) -> bool {
-    // The language is kept in lower case. Ukrainian, Belarusian, Georgian, Latvian, German, French (fre), Spanish (est), Russian (rsl), Slovenian (slv) and the two Portuguese (ptb, ptp) are Flipendo's translations.
+    // The language is kept in lower case. Ukrainian, Belarusian, Georgian, Latvian, German, French (fre), Spanish (est), Russian (rsl), Slovenian (slv), Simplified Chinese (zhs) and the two Portuguese (ptb, ptp) are Flipendo's translations.
     // The subtitles stay in the language of the voices, so Russian voices need them whatever the menus speak (English voices do
     // not: an install that has both draws English with HP3's own fonts).
     let russian_voices = vm.db.set.language == "rus";
     let w = world(vm);
-    matches!(w.config.language.as_str(), "rus" | "cze" | "pol" | "tha" | "jap" | "kor" | "sim" | "tra" | "ukr" | "bel" | "geo" | "lav" | "ger" | "fre" | "est" | "rsl" | "ptb" | "ptp" | "slv") || russian_voices
+    matches!(w.config.language.as_str(), "rus" | "cze" | "pol" | "tha" | "jap" | "kor" | "sim" | "tra" | "ukr" | "bel" | "geo" | "lav" | "ger" | "fre" | "est" | "rsl" | "ptb" | "ptp" | "slv" | "zhs") || russian_voices
 }
 
 /// The system font standing in for a bitmap font of the size class in `bitmap_name` (Tiny, Small, Med, Big,
