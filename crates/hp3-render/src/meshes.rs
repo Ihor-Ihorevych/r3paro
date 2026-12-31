@@ -15,6 +15,8 @@ pub struct MeshBatch {
     pub texture: Option<ObjKey>,
     /// How the section uses its texture's alpha channel.
     pub blend: MaterialBlend,
+    /// The section's back is not drawn (its material is not two-sided).
+    pub one_sided: bool,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     /// Skeletal meshes: the mesh point each vertex is placed at, for re-posing.
@@ -31,7 +33,7 @@ pub struct MeshGeom {
     pub normal_flip: f32,
 }
 
-fn texture(loader: &Loader<'_>, pkg: &Rc<Package>, material: ObjRef) -> Option<(ObjKey, MaterialBlend)> {
+fn texture(loader: &Loader<'_>, pkg: &Rc<Package>, material: ObjRef) -> Option<(ObjKey, (MaterialBlend, bool))> {
     let (tp, ti) = loader.base_texture(pkg, material)?;
     // A `MovieTexture` is a buffer the game fills by playing a Bink video (the animals' fur, the newspaper's photo). Without the
     // video it is blank, which would draw black: it counts as no texture, and the mesh takes the plain grey instead.
@@ -40,18 +42,19 @@ fn texture(loader: &Loader<'_>, pkg: &Rc<Package>, material: ObjRef) -> Option<(
     }
     // A material that uses the texture's alpha channel (Harry's hair, the salamanders' flames) keeps it.
     let blend = loader.material_blend(pkg, material);
+    let one_sided = !loader.is_two_sided(pkg, material);
     // A shader with an opacity map blends by that map: its own combined picture.
     if blend == MaterialBlend::Alpha
         && let Some((sp, si)) = loader.shader_with_opacity(pkg, material)
     {
-        return Some((loader::key(&sp, si), blend));
+        return Some((loader::key(&sp, si), (blend, one_sided)));
     }
     if blend == MaterialBlend::Opaque {
         loader.image(&tp, ti)?;
     } else {
         loader.cutout_image(&tp, ti)?;
     }
-    Some((loader::key(&tp, ti), blend))
+    Some((loader::key(&tp, ti), (blend, one_sided)))
 }
 
 /// Builds the geometry of a static or skeletal mesh export; `skins` override section materials by index.
@@ -105,7 +108,7 @@ pub fn build_posed(
                     eprintln!("mesh section {si}: faces {} skin override {} material {name:?} resolved {resolved}", section.num_faces, skins.get(si).is_some_and(|(_, r)| !r.is_none()));
                 }
                 let (tex, blend) = skin(si).or_else(|| materials.get(si).copied().and_then(|m| texture(loader, pkg, m))).unzip();
-                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default(), vertices, indices, points: Vec::new(), placeholder: false });
+                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default().0, one_sided: blend.is_some_and(|b| b.1), vertices, indices, points: Vec::new(), placeholder: false });
             }
             Some(MeshGeom { batches, local: Mat4::IDENTITY, normal_flip: 1.0 })
         }
@@ -145,7 +148,7 @@ pub fn build_posed(
                 // slots and nine textures; the last is the hair). A heuristic, not checked against HP3.
                 let tex_index = h.materials.get(mi).map(|m| m.1 as usize).unwrap_or(mi).min(h.textures.len().saturating_sub(1));
                 let (tex, blend) = skin(mi).or_else(|| h.textures.get(tex_index).and_then(|t| texture(loader, pkg, *t))).unzip();
-                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default(), vertices, indices, points, placeholder: false });
+                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default().0, one_sided: blend.is_some_and(|b| b.1), vertices, indices, points, placeholder: false });
             }
             let scale = Vec3::new(h.mesh_scale.x, h.mesh_scale.y, h.mesh_scale.z);
             let origin = Vec3::new(h.mesh_origin.x, h.mesh_origin.y, h.mesh_origin.z);
@@ -201,7 +204,7 @@ pub fn build_posed(
                 let (tex, blend) = skin(mi).or_else(|| h.textures.get(tex_index).and_then(|t| texture(loader, pkg, *t))).unzip();
                 // A skin that was given but is a video the install lacks (the animals' fur) leaves a plain stand-in colour.
                 let placeholder = tex.is_none() && skins.get(mi).is_some_and(|(_, r)| !r.is_none());
-                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default(), vertices, indices, points, placeholder });
+                batches.push(MeshBatch { texture: tex, blend: blend.unwrap_or_default().0, one_sided: blend.is_some_and(|b| b.1), vertices, indices, points, placeholder });
             }
             let scale = Vec3::new(h.mesh_scale.x, h.mesh_scale.y, h.mesh_scale.z);
             let origin = Vec3::new(h.mesh_origin.x, h.mesh_origin.y, h.mesh_origin.z);
